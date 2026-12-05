@@ -19,13 +19,15 @@ func dataDir() string {
 	return filepath.Join(os.TempDir(), "droptrace-dev")
 }
 
-func acquireSingleInstance() bool { return true }
-func showExistingInstance()       {}
-func fatal(msg string)            { log.Fatal(msg) }
-func refreshAutostartPath()       {}
-func startedBySignIn() bool       { return false }
-func oldDataDir() string          { return "" }
-func olderVersionRunning() bool   { return false }
+func acquireSingleInstance() bool       { return true }
+func showExistingInstance()             {}
+func fatal(msg string)                  { log.Fatal(msg) }
+func refreshAutostartPath()             {}
+func startedBySignIn() bool             { return false }
+func oldDataDir() string                { return "" }
+func legacyDataDir() string             { return "" }
+func replaceFile(from, to string) error { return os.Rename(from, to) }
+func olderVersionRunning() bool         { return false }
 
 type noNet struct{}
 

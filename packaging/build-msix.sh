@@ -16,6 +16,8 @@ cd "$(dirname "$0")/.."
 : "${DONATE_URL:=https://ko-fi.com/flagpoleog}"
 stage=dist/msix-stage
 rm -rf "$stage"; mkdir -p "$stage/assets"
+# Go 1.27.4 or newer has the security fixes the networking code relies on.
+export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.4}"
 GOOS=windows GOARCH=amd64 go build -trimpath \
   -ldflags "-s -w -H=windowsgui -X main.Version=${VERSION%.0} -X main.DonateURL=$DONATE_URL" -o "$stage/DropTrace.exe" .
 cp "$stage/DropTrace.exe" "$stage/DropTraceStartup.exe"

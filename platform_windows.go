@@ -38,11 +38,13 @@ var (
 	procCreateMutexW     = kernel32.NewProc("CreateMutexW")
 	procGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
 
-	procGetBestRoute    = iphlpapi.NewProc("GetBestRoute")
-	procGetIfEntry2     = iphlpapi.NewProc("GetIfEntry2")
-	procIcmpCreateFile  = iphlpapi.NewProc("IcmpCreateFile")
-	procIcmpCloseHandle = iphlpapi.NewProc("IcmpCloseHandle")
-	procIcmpSendEcho    = iphlpapi.NewProc("IcmpSendEcho")
+	procGetBestRoute         = iphlpapi.NewProc("GetBestRoute")
+	procGetIfEntry2          = iphlpapi.NewProc("GetIfEntry2")
+	procIcmpCreateFile       = iphlpapi.NewProc("IcmpCreateFile")
+	procIcmpCloseHandle      = iphlpapi.NewProc("IcmpCloseHandle")
+	procIcmpSendEcho         = iphlpapi.NewProc("IcmpSendEcho")
+	procSHGetKnownFolderPath = systemDLL("shell32.dll").NewProc("SHGetKnownFolderPath")
+	procCoTaskMemFree        = systemDLL("ole32.dll").NewProc("CoTaskMemFree")
 
 	procDnsQueryW         = dnsapi.NewProc("DnsQuery_W")
 	procDnsRecordListFree = dnsapi.NewProc("DnsRecordListFree")
@@ -106,15 +108,75 @@ func startedBySignIn() bool {
 
 const startupExeName = "DropTraceStartup.exe"
 
+// dataDir is where history is kept. A Store install uses its package's own LocalState
+// folder: Windows redirects a package's writes under %LOCALAPPDATA% into a private copy
+// unless the file already exists in the real folder, so the old shared folder could read
+// history from one place and save it to another.
 func dataDir() string {
 	if d := os.Getenv("DROPTRACE_DATA"); d != "" {
 		return d
 	}
+	if d := packageLocalState(); d != "" {
+		return d
+	}
+	return legacyDataDir()
+}
+
+// legacyDataDir is the folder every version before 0.3.10 used, packaged or not.
+func legacyDataDir() string {
 	if d := os.Getenv("LOCALAPPDATA"); d != "" {
 		return filepath.Join(d, "DropTrace")
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, "DropTrace")
+}
+
+var procGetCurrentPackageFamilyName = kernel32.NewProc("GetCurrentPackageFamilyName")
+
+// packageLocalState returns %LOCALAPPDATA%\Packages\<family name>\LocalState for a Store
+// install (the folder ApplicationData.LocalFolder points at), or "" when unpackaged.
+func packageLocalState() string {
+	if packagedTestMode || !isPackaged() {
+		return ""
+	}
+	local := os.Getenv("LOCALAPPDATA")
+	if local == "" {
+		return ""
+	}
+	n := uint32(0)
+	r, _, _ := procGetCurrentPackageFamilyName.Call(uintptr(unsafe.Pointer(&n)), 0)
+	if r != 122 || n == 0 { // ERROR_INSUFFICIENT_BUFFER is the expected answer here
+		return ""
+	}
+	buf := make([]uint16, n)
+	if r, _, _ := procGetCurrentPackageFamilyName.Call(uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&buf[0]))); r != 0 {
+		return ""
+	}
+	name := syscall.UTF16ToString(buf)
+	if name == "" {
+		return ""
+	}
+	return filepath.Join(local, "Packages", name, "LocalState")
+}
+
+var procMoveFileExW = kernel32.NewProc("MoveFileExW")
+
+// replaceFile is the fallback when os.Rename can't replace a file, for example when
+// Windows has put the two files in different places. It may copy instead of renaming.
+func replaceFile(from, to string) error {
+	f, err := syscall.UTF16PtrFromString(from)
+	if err != nil {
+		return err
+	}
+	t, err := syscall.UTF16PtrFromString(to)
+	if err != nil {
+		return err
+	}
+	const flags = 0x1 | 0x2 | 0x8 // MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH
+	if r, _, err := procMoveFileExW.Call(uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(t)), flags); r == 0 {
+		return err
+	}
+	return nil
 }
 
 var instanceMutex uintptr // held for the life of the process
@@ -132,6 +194,32 @@ func acquireSingleInstance() bool {
 	}
 	instanceMutex = h
 	return true
+}
+
+// dialogStartDir is where file dialogs first open. Without it they can fall back to the
+// working folder, which is System32 when Windows starts the app at sign-in. Windows still
+// reopens the folder the person last used after this first time.
+func dialogStartDir() string {
+	folderDocuments := syscall.GUID{Data1: 0xFDD39AD0, Data2: 0x238F, Data3: 0x46AF, Data4: [8]byte{0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7}}
+	var path *uint16
+	if r, _, _ := procSHGetKnownFolderPath.Call(uintptr(unsafe.Pointer(&folderDocuments)), 0, 0, uintptr(unsafe.Pointer(&path))); r == 0 && path != nil {
+		defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(path)))
+		if dir := syscall.UTF16ToString(unsafe.Slice(path, 1024)[:wcslen(path)]); dir != "" {
+			return dir
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return home
+	}
+	return dataDir()
+}
+
+func wcslen(p *uint16) int {
+	n := 0
+	for *(*uint16)(unsafe.Add(unsafe.Pointer(p), n*2)) != 0 && n < 1024 {
+		n++
+	}
+	return n
 }
 
 func fatal(msg string) {

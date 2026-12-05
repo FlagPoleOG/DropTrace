@@ -147,6 +147,9 @@ func wrapText(s string, size, width float64) []string {
 	return lines
 }
 
+// winAnsiExtra maps common punctuation to its place in the PDF fonts' WinAnsi encoding.
+var winAnsiExtra = map[rune]byte{'€': 0x80, '…': 0x85, '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, '™': 0x99}
+
 func pdfEscape(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -158,6 +161,8 @@ func pdfEscape(s string) string {
 			b.WriteRune(r)
 		case r >= 160 && r <= 255: // the same bytes in WinAnsi
 			b.WriteByte(byte(r))
+		case winAnsiExtra[r] != 0: // curly quotes and dashes pasted from other apps
+			b.WriteByte(winAnsiExtra[r])
 		default:
 			b.WriteByte('?')
 		}

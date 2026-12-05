@@ -14,10 +14,14 @@ import (
 // Version and DonateURL can be set when building, for example:
 // go build -ldflags "-X main.DonateURL=https://ko-fi.com/yourname"
 var (
-	Version   = "0.3.3"
+	Version   = "0.3.10"
 	DonateURL = ""
 	// ProStoreURL opens DropTrace Pro's Microsoft Store page.
 	ProStoreURL = "ms-windows-store://pdp/?ProductId=9PDG877VL6GP"
+	// FeedbackURL opens the feedback form with DropTrace already picked.
+	FeedbackURL = "https://secondshift.software/feedback/?app=droptrace"
+	// MoreAppsURL opens the Second Shift Software site.
+	MoreAppsURL = "https://secondshift.software"
 )
 
 // PlatformUI is the app window and tray icon.
@@ -43,12 +47,23 @@ func main() {
 		fatal("An older version called Dropline is still running. Right-click its tray icon, choose Exit, and then open DropTrace again.")
 	}
 	dir := dataDir()
-	if err := migrateOldData(oldDataDir(), dir); err != nil {
-		log.Printf("couldn't move old history: %v", err)
+	var startupNotes []string // logged once the log file is open
+	if legacy := legacyDataDir(); dir != legacy && os.Getenv("DROPTRACE_DATA") == "" {
+		// A Store install now keeps history in its own package folder. Bring over what
+		// older versions saved in the shared folder, once, without deleting it.
+		if ok, err := importLegacyHistory(legacy, dir); err != nil {
+			startupNotes = append(startupNotes, "couldn't import history from "+legacy+": "+err.Error())
+		} else if ok {
+			startupNotes = append(startupNotes, "imported history from "+legacy)
+		}
+	} else if err := migrateOldData(oldDataDir(), dir); err != nil {
+		startupNotes = append(startupNotes, "couldn't move old history: "+err.Error())
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		fatal("DropTrace can't create its data folder: " + err.Error())
+		startupNotes = append(startupNotes, "couldn't create the data folder: "+err.Error())
 	}
+	// Windows starts sign-in apps in System32, which nothing here should treat as home.
+	_ = os.Chdir(dir)
 	if !acquireSingleInstance() {
 		showExistingInstance()
 		return
@@ -61,11 +76,18 @@ func main() {
 		log.SetOutput(f)
 		defer f.Close()
 	}
+	for _, n := range startupNotes {
+		log.Print(n)
+	}
+	// History problems never stop DropTrace from opening: it starts with what it has.
 	store, err := OpenStore(dir)
 	if err != nil {
-		fatal("DropTrace can't open its history: " + err.Error())
+		log.Printf("history problem in %s: %v", dir, err)
 	}
 	refreshAutostartPath()
+	if when := store.Recovered(); when != "" {
+		log.Printf("history file was damaged; loaded the backup from %s", when)
+	}
 
 	mon := NewMonitor(store)
 	ui := newPlatformUI(store, mon, !background)
@@ -76,6 +98,18 @@ func main() {
 		}
 	}
 	go runChecks(mon, NewChecker(newNetOps()), ui)
+	if problem := store.Problem(); problem != "" {
+		go func() {
+			time.Sleep(5 * time.Second) // let the tray icon appear first
+			ui.Notify("DropTrace history problem", problem+" Details are in droptrace.log.")
+		}()
+	}
+	if when := store.Recovered(); when != "" {
+		go func() {
+			time.Sleep(5 * time.Second) // let the tray icon appear first
+			ui.Notify("History restored from a backup", "The history file was damaged, possibly by a power cut. DropTrace loaded its backup copy from "+when+". The damaged file was kept in the data folder.")
+		}()
+	}
 	ui.Run() // blocks until the person chooses Exit
 	if err := store.Save(); err != nil {
 		log.Printf("final save failed: %v", err)

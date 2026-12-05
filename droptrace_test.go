@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -496,5 +497,242 @@ func TestCauseInSentenceKeepsNames(t *testing.T) {
 	}
 	if got := causeInSentence(CauseISP); got[0] < 'a' || got[0] > 'z' {
 		t.Fatal(got)
+	}
+}
+
+func TestDamagedHistoryLoadsTheBackup(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := OpenStore(dir)
+	now := time.Now()
+	end := now.Add(-time.Minute)
+	st.mu.Lock()
+	st.lastBackup = time.Time{} // as if the last backup was over an hour ago
+	st.mu.Unlock()
+	st.AddOutage(&Outage{Start: now.Add(-2 * time.Minute), End: &end, LastSeen: end, Cause: CauseISP})
+	if _, err := os.Stat(filepath.Join(dir, "history.json.bak")); err != nil {
+		t.Fatal("no backup copy was written")
+	}
+	// A power cut can leave a file of zeros.
+	if err := os.WriteFile(filepath.Join(dir, "history.json"), make([]byte, 512), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Outages(now.Add(-time.Hour)); len(got) != 1 || again.Recovered() == "" {
+		t.Fatalf("outages %d, recovered %q", len(got), again.Recovered())
+	}
+	damaged, _ := filepath.Glob(filepath.Join(dir, "history.json.damaged-*"))
+	if len(damaged) != 1 {
+		t.Fatalf("damaged file not kept: %v", damaged)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "history.json.tmp")); !os.IsNotExist(err) {
+		t.Fatal("temporary file left behind")
+	}
+}
+
+func TestDamagedHistoryWithoutBackupStartsFresh(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "history.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenStore(dir)
+	if err != nil || st.Recovered() != "" || len(st.Outages(time.Time{})) != 0 {
+		t.Fatalf("%v %q", err, st.Recovered())
+	}
+}
+
+func TestPDFKeepsCurlyPunctuation(t *testing.T) {
+	if got := pdfEscape("O’Brien — “Fiber” …"); strings.Contains(got, "?") || len(got) != len("OxBrien x xFiberx x") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestThemeRoundTrips(t *testing.T) {
+	dir := t.TempDir()
+	st, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Theme(); got != ThemeSystem {
+		t.Fatalf("initial theme = %q, want %q", got, ThemeSystem)
+	}
+	for _, want := range []string{ThemeLight, ThemeDark, ThemeSystem} {
+		if err := st.SetTheme(want); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := reloaded.Theme(); got != want {
+			t.Fatalf("reloaded theme = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestHistoryWithoutThemeLoadsAsSystem(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "history.json"), []byte(`{"version":1,"nextId":1,"outages":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Theme(); got != ThemeSystem {
+		t.Fatalf("theme = %q, want %q", got, ThemeSystem)
+	}
+}
+
+func TestUnknownThemeFallsBackToSystem(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "history.json"), []byte(`{"version":1,"nextId":1,"outages":[],"theme":"neon"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Theme(); got != ThemeSystem {
+		t.Fatalf("loaded theme = %q, want %q", got, ThemeSystem)
+	}
+	if err := st.SetTheme("bogus"); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Theme(); got != ThemeSystem {
+		t.Fatalf("after SetTheme(bogus) = %q, want %q", got, ThemeSystem)
+	}
+}
+
+// failRename makes the normal rename fail the way it does when Windows has split a Store
+// app's folder in two (ERROR_NOT_SAME_DEVICE).
+func failRename(t *testing.T, fallback func(string, string) error) {
+	t.Helper()
+	oldRename, oldMove := renameFile, moveFallback
+	renameFile = func(from, to string) error {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errors.New("The system cannot move the file to a different disk drive.")}
+	}
+	if fallback != nil {
+		moveFallback = fallback
+	}
+	t.Cleanup(func() { renameFile, moveFallback = oldRename, oldMove })
+}
+
+func TestSaveFallsBackToMoveWhenRenameFails(t *testing.T) {
+	moved := false
+	failRename(t, func(from, to string) error {
+		moved = true
+		raw, err := os.ReadFile(from)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(to, raw, 0o600); err != nil {
+			return err
+		}
+		return os.Remove(from)
+	})
+	path := filepath.Join(t.TempDir(), "history.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileSynced(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new" || !moved {
+		t.Fatalf("got %q, moved=%v", got, moved)
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatal("the temporary file was left behind")
+	}
+}
+
+func TestSaveWritesInPlaceWhenRenameAndMoveFail(t *testing.T) {
+	failRename(t, func(from, to string) error { return errors.New("move failed too") })
+	path := filepath.Join(t.TempDir(), "history.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileSynced(path, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new" {
+		t.Fatalf("got %q", got)
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatal("the temporary file was left behind")
+	}
+}
+
+func TestStoreKeepsSavingWhenRenameFails(t *testing.T) {
+	failRename(t, func(from, to string) error { return errors.New("no move either") })
+	dir := t.TempDir()
+	st, err := OpenStore(dir)
+	if err != nil || st.Problem() != "" {
+		t.Fatalf("open: %v, problem %q", err, st.Problem())
+	}
+	end := baseTime.Add(time.Minute)
+	st.AddOutage(&Outage{Start: baseTime, End: &end, LastSeen: end, Cause: CauseISP})
+	if err := st.Save(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := OpenStore(dir)
+	if err != nil || len(again.Outages(time.Time{})) != 1 {
+		t.Fatalf("history didn't survive: %v", err)
+	}
+}
+
+func TestOpenStoreNeverFailsToStart(t *testing.T) {
+	// A data folder that can't be created: a file sits where the folder should be.
+	blocker := filepath.Join(t.TempDir(), "notadir")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenStore(filepath.Join(blocker, "DropTrace"))
+	if err == nil || st == nil || st.Problem() == "" {
+		t.Fatalf("want a usable store with a problem noted, got %v, %v", st, err)
+	}
+	end := baseTime.Add(time.Minute)
+	st.AddOutage(&Outage{Start: baseTime, End: &end, LastSeen: end, Cause: CauseISP})
+	if len(st.Outages(time.Time{})) != 1 {
+		t.Fatal("the store should still log in memory")
+	}
+}
+
+func TestImportLegacyHistoryCopiesOnce(t *testing.T) {
+	oldDir, newDir := t.TempDir(), filepath.Join(t.TempDir(), "LocalState")
+	if err := os.WriteFile(filepath.Join(oldDir, "history.json"), []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "history.json.bak"), []byte(`{"version":1,"nextId":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := importLegacyHistory(oldDir, newDir)
+	if err != nil || !ok {
+		t.Fatalf("import: %v %v", ok, err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(newDir, "history.json")); string(got) != `{"version":1}` {
+		t.Fatalf("got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(newDir, "history.json.bak")); err != nil {
+		t.Fatal("the backup copy wasn't brought over")
+	}
+	if _, err := os.Stat(filepath.Join(oldDir, "history.json")); err != nil {
+		t.Fatal("the old history must be kept")
+	}
+	// Second run: new history exists, so nothing is copied over it.
+	if err := os.WriteFile(filepath.Join(newDir, "history.json"), []byte("newer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := importLegacyHistory(oldDir, newDir); ok {
+		t.Fatal("imported over existing history")
+	}
+	if got, _ := os.ReadFile(filepath.Join(newDir, "history.json")); string(got) != "newer" {
+		t.Fatal("existing history was overwritten")
+	}
+	// Nothing to import.
+	if ok, err := importLegacyHistory(t.TempDir(), filepath.Join(t.TempDir(), "x")); ok || err != nil {
+		t.Fatalf("got %v %v", ok, err)
 	}
 }

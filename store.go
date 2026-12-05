@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,40 +47,141 @@ type stateFile struct {
 	Days          map[string]float64 `json:"monitoredSecondsByDay"`
 	KnownGateways []string           `json:"knownGateways"`
 	NotifyOff     bool               `json:"notifyOff"`
+	Theme         string             `json:"theme"`
 }
 
 // Store keeps history in one JSON file on this PC.
 type Store struct {
-	mu       sync.Mutex
-	path     string
-	data     stateFile
-	lastSave time.Time
+	mu         sync.Mutex
+	path       string
+	data       stateFile
+	lastSave   time.Time
+	lastBackup time.Time
+	recovered  string
+	problem    string // why history couldn't be opened or saved at startup
+	noSave     bool   // don't write: the history file exists but couldn't be read
 }
 
-// OpenStore loads history, closing any outage left open by a crash or shutdown.
-func OpenStore(dir string) (*Store, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+// backupEvery is how often a second copy of history is written, so a file damaged by a
+// power cut or a failing disk can be replaced from it.
+const backupEvery = time.Hour
+
+// writeFileSynced replaces a file through a temporary copy that's flushed to disk first,
+// so a power cut leaves either the old file or the new one, never half of one.
+//
+// If the rename fails, it tries a move that may copy, then writes the file in place. The
+// last step is less safe in a power cut, but it beats losing the save.
+func writeFileSynced(path string, data []byte) error {
+	tmp := path + ".tmp"
+	err := writeSynced(tmp, data)
+	if err == nil {
+		if err = renameFile(tmp, path); err == nil {
+			return nil
+		}
+		if ferr := moveFallback(tmp, path); ferr == nil {
+			log.Printf("saved %s by copying after rename failed: %v", filepath.Base(path), err)
+			return nil
+		}
 	}
+	_ = os.Remove(tmp)
+	if derr := writeSynced(path, data); derr != nil {
+		return fmt.Errorf("couldn't save %s: %v (writing in place also failed: %v)", filepath.Base(path), err, derr)
+	}
+	log.Printf("saved %s in place after the safe save failed: %v", filepath.Base(path), err)
+	return nil
+}
+
+// renameFile and moveFallback are variables so tests can make them fail.
+var (
+	renameFile   = os.Rename
+	moveFallback = replaceFile
+)
+
+func writeSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func loadState(path string) (stateFile, error) {
+	var loaded stateFile
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return loaded, err
+	}
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return loaded, err
+	}
+	if loaded.Version < 1 {
+		return loaded, fmt.Errorf("%s has no history", filepath.Base(path))
+	}
+	return loaded, nil
+}
+
+// Recovered says when history was restored from the backup copy, or nothing.
+func (s *Store) Recovered() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.recovered
+}
+
+// Problem describes why history couldn't be opened or saved at startup, or nothing.
+// DropTrace still runs, logging to memory, when this is set.
+func (s *Store) Problem() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.problem
+}
+
+// OpenStore loads history, closing any outage left open by a crash or shutdown. It
+// always returns a usable store: if the file can't be read or saved, DropTrace starts
+// with what it has, and Problem says why. The error is only for the log.
+func OpenStore(dir string) (*Store, error) {
 	s := &Store{path: filepath.Join(dir, "history.json")}
 	s.data = stateFile{Version: 1, NextID: 1, Days: map[string]float64{}}
-	raw, err := os.ReadFile(s.path)
-	if err == nil {
-		var loaded stateFile
-		if jerr := json.Unmarshal(raw, &loaded); jerr != nil {
-			// Keep the damaged file instead of overwriting someone's history.
-			_ = os.Rename(s.path, fmt.Sprintf("%s.damaged-%d", s.path, time.Now().Unix()))
-		} else {
-			s.data = loaded
-			if s.data.Days == nil {
-				s.data.Days = map[string]float64{}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		s.noSave = true
+		s.problem = "DropTrace can't create its data folder, so this session's history won't be saved."
+		return s, err
+	}
+	loaded, err := loadState(s.path)
+	switch {
+	case err == nil:
+		s.data = loaded
+	case os.IsNotExist(err):
+	case errors.Is(err, os.ErrPermission):
+		// Never save over a history file that exists but couldn't be read.
+		s.noSave = true
+		s.problem = "DropTrace can't read its history file, so it started with empty history and won't save over it."
+		return s, err
+	default:
+		// Keep the damaged file instead of overwriting someone's history, and fall back to
+		// the backup copy when there is one.
+		_ = os.Rename(s.path, fmt.Sprintf("%s.damaged-%d", s.path, time.Now().Unix()))
+		if backup, berr := loadState(s.path + ".bak"); berr == nil {
+			s.data = backup
+			when := "an earlier copy"
+			if st, serr := os.Stat(s.path + ".bak"); serr == nil {
+				when = st.ModTime().Local().Format("Jan 2 at 3:04 PM")
 			}
-			if s.data.NextID < 1 {
-				s.data.NextID = 1
-			}
+			s.recovered = when
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
+	}
+	if s.data.Days == nil {
+		s.data.Days = map[string]float64{}
+	}
+	if s.data.NextID < 1 {
+		s.data.NextID = 1
 	}
 	for _, o := range s.data.Outages {
 		if o.End == nil {
@@ -88,7 +191,11 @@ func OpenStore(dir string) (*Store, error) {
 			o.Cause = primaryCause(o)
 		}
 	}
-	return s, s.Save()
+	if err := s.Save(); err != nil {
+		s.problem = "DropTrace can't save its history right now. It will keep trying."
+		return s, err
+	}
+	return s, nil
 }
 
 func primaryCause(o *Outage) Cause {
@@ -115,18 +222,22 @@ func (s *Store) Save() error {
 }
 
 func (s *Store) saveLocked() error {
+	if s.noSave {
+		return nil
+	}
 	raw, err := json.MarshalIndent(s.data, "", " ")
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := writeFileSynced(s.path, raw); err != nil {
 		return err
 	}
 	s.lastSave = time.Now()
+	if s.lastSave.Sub(s.lastBackup) >= backupEvery {
+		if writeFileSynced(s.path+".bak", raw) == nil {
+			s.lastBackup = s.lastSave
+		}
+	}
 	return nil
 }
 
@@ -347,6 +458,67 @@ func (s *Store) SetNotify(on bool) error {
 	defer s.mu.Unlock()
 	s.data.NotifyOff = !on
 	return s.saveLocked()
+}
+
+const (
+	ThemeSystem = "system"
+	ThemeLight  = "light"
+	ThemeDark   = "dark"
+)
+
+func normalizeTheme(v string) string {
+	switch v {
+	case ThemeLight, ThemeDark, ThemeSystem:
+		return v
+	default:
+		return ThemeSystem
+	}
+}
+
+// Theme returns the saved appearance choice ("system", "light", or "dark").
+func (s *Store) Theme() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return normalizeTheme(s.data.Theme)
+}
+
+// SetTheme saves the appearance choice ("system", "light", or "dark").
+func (s *Store) SetTheme(theme string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.Theme = normalizeTheme(theme)
+	return s.saveLocked()
+}
+
+// importLegacyHistory copies history.json (and its backup) from the folder older versions
+// used into the package's own folder, the first time a Store install starts there. It
+// never overwrites history that's already in the new folder and never deletes the old
+// copy, so going back to an older version still finds it.
+func importLegacyHistory(oldDir, newDir string) (bool, error) {
+	if oldDir == "" || newDir == "" || filepath.Clean(oldDir) == filepath.Clean(newDir) {
+		return false, nil
+	}
+	newPath := filepath.Join(newDir, "history.json")
+	if _, err := os.Stat(newPath); !os.IsNotExist(err) {
+		return false, nil // already there, or unknown: leave it alone
+	}
+	raw, err := os.ReadFile(filepath.Join(oldDir, "history.json"))
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		return false, err
+	}
+	if err := writeFileSynced(newPath, raw); err != nil {
+		return false, err
+	}
+	if bak, err := os.ReadFile(filepath.Join(oldDir, "history.json.bak")); err == nil {
+		_ = writeFileSynced(newPath+".bak", bak)
+	}
+	return true, nil
 }
 
 // migrateOldData moves history from the app's previous name. It never overwrites
