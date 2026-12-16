@@ -8,7 +8,7 @@ likely happened, and saves a PDF report you can send to your internet provider.
 - Save a PDF of the outages where your router was working but the internet wasn't.
 - Keep your history on your PC. There's no account or tracking.
 
-If DropTrace helps you, you can [support it on Ko-fi](https://ko-fi.com/flagpoleog).
+If DropTrace helps you, you can [support it on Ko-fi](https://ko-fi.com/SecondShiftSoftware).
 
 DropTrace is made by [Second Shift Software](https://secondshift.software), along with [FolderTrace](https://apps.microsoft.com/detail/9NG4J9PKM2WC) and HitchTrace (coming soon).
 

@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 : "${PUBLISHER:?Set PUBLISHER from Partner Center}"
 : "${PUBLISHER_DISPLAY:?Set PUBLISHER_DISPLAY from Partner Center}"
 : "${VERSION:?Set VERSION with four parts ending in .0, such as 0.3.1.0}"
-: "${DONATE_URL:=https://ko-fi.com/flagpoleog}"
+: "${DONATE_URL:=https://ko-fi.com/SecondShiftSoftware}"
 stage=dist/msix-stage
 rm -rf "$stage"; mkdir -p "$stage/assets"
 # Go 1.27.4 or newer has the security fixes the networking code relies on.

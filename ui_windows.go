@@ -231,6 +231,7 @@ const (
 	idDonateSettings                         = 305
 	idProStore                               = 307
 	idFeedback, idMoreApps                   = 308, 309
+	idRate                                   = 310
 	idStartupSettings                        = 306
 	idEditName, idEditProvider, idEditAcct   = 401, 402, 403
 	idList                                   = 501
@@ -687,6 +688,7 @@ type winUI struct {
 	repMsg   string
 	repErr   bool
 	setMsg   string
+	setInfo  bool // setMsg is a confirmation, not a problem
 	armed    bool
 	mouse    point
 	mouseIn  bool
@@ -1097,6 +1099,7 @@ func (u *winUI) createControls() {
 	u.addButton(idDelete, kindDanger, viewSettings, "Delete history").onCard = true
 	u.addButton(idExit, kindSecondary, viewSettings, "Exit DropTrace").onCard = true
 	u.addButton(idProStore, kindSecondary, viewSettings, "See DropTrace Pro").onCard = true
+	u.addButton(idRate, kindSecondary, viewSettings, "Rate && review").onCard = true
 	u.addButton(idFeedback, kindSecondary, viewSettings, "Send feedback").onCard = true
 	u.addButton(idMoreApps, kindSecondary, viewSettings, "More from Second Shift").onCard = true
 	if strings.HasPrefix(DonateURL, "https://") {
@@ -1197,7 +1200,9 @@ func (u *winUI) layout() {
 	}
 	u.rcBrand = winRect{left, 0, left + brandW, u.rcHeader.b}
 	navW := u.S(76)
-	stripPad := u.S(4)
+	// The strip's ends are half circles. Keep the first and last pill far enough in that
+	// their square corners stay inside the curve, or they poke past the strip's edge.
+	stripPad := u.S(8)
 	stripW := 4*navW + 2*stripPad
 	nx := (u.width - stripW) / 2
 	if nx < u.rcBrand.r+u.S(16) {
@@ -1428,12 +1433,15 @@ func (u *winUI) layout() {
 	lb(viewSettings, proTxt, u.fSmall, &u.theme.muted, winRect{rL, ry, rR, ry + proR.h()}, dtWordBreak|dtNoPrefix)
 	ry += proR.h() + u.S(8)
 	proW := min(u.S(146), rR-rL)
-	fbW := min(u.S(126), rR-(rL+proW+u.S(8)))
-	u.move(idProStore, winRect{rL, ry, rL + proW, ry + u.S(32)})
-	u.move(idFeedback, winRect{rL + proW + u.S(8), ry, rL + proW + u.S(8) + fbW, ry + u.S(32)})
-	ry += u.S(38)
 	moreW := min(u.S(190), rR-rL)
+	u.move(idProStore, winRect{rL, ry, rL + proW, ry + u.S(32)})
+	ry += u.S(38)
 	u.move(idMoreApps, winRect{rL, ry, rL + moreW, ry + u.S(32)})
+	ry += u.S(38)
+	rateW := min(u.S(146), rR-rL)
+	fbW := min(u.S(126), rR-(rL+rateW+u.S(8)))
+	u.move(idRate, winRect{rL, ry, rL + rateW, ry + u.S(32)})
+	u.move(idFeedback, winRect{rL + rateW + u.S(8), ry, rL + rateW + u.S(8) + fbW, ry + u.S(32)})
 	ry += u.S(40)
 	aboutTxt := "Questions or problems? Email support@secondshift.software.\n\n" + historyLine() + "Version " + Version
 	abR := winRect{rL, 0, rR, 1000}
@@ -1445,7 +1453,11 @@ func (u *winUI) layout() {
 	u.rcSetCard1 = winRect{c1L, cardT, c1R, cardB}
 	u.rcSetCard2 = winRect{c2L, cardT, c2R, cardB}
 	if u.setMsg != "" {
-		lb(viewSettings, u.setMsg, u.fBody, &u.theme.down, winRect{left, cardB + u.S(8), right, u.height - u.S(6)}, dtWordBreak|dtNoPrefix)
+		msgColor := &u.theme.down
+		if u.setInfo {
+			msgColor = &u.theme.ink
+		}
+		lb(viewSettings, u.setMsg, u.fBody, msgColor, winRect{left, cardB + u.S(8), right, u.height - u.S(6)}, dtWordBreak|dtNoPrefix)
 	}
 }
 
@@ -2728,7 +2740,7 @@ func (u *winUI) setCheck(id int, on bool) {
 }
 
 func (u *winUI) showSettingsMsg(s string) {
-	u.setMsg = s
+	u.setMsg, u.setInfo = s, false
 	u.layout()
 	u.invalidate(u.rcContent)
 }
@@ -2776,6 +2788,8 @@ func (u *winUI) savePDF() {
 		return
 	}
 	u.showReportMsg("Saved "+filepath.Base(path)+" and opened it.", false)
+	// Ask before the PDF viewer opens, so the box isn't hidden behind it.
+	u.askForReviewOnce()
 	shellOpen(path)
 }
 
@@ -2839,7 +2853,9 @@ func (u *winUI) onCommand(id int) {
 	case idProStore:
 		shellOpen(ProStoreURL)
 	case idFeedback:
-		shellOpen(FeedbackURL)
+		u.sendFeedback()
+	case idRate:
+		u.openLink(ReviewURL)
 	case idMoreApps:
 		shellOpen(MoreAppsURL)
 	case idStartupSettings:
@@ -2902,6 +2918,11 @@ func (u *winUI) showApp() {
 	u.updateTimer()
 	if u.view == viewHistory {
 		u.refreshHistory()
+	}
+	// People who never save a report get the one-time question after a week of use,
+	// when they open the window and nothing is going wrong.
+	if u.status.Outage == nil && u.store.MonitoredDays() >= reviewAfterDays {
+		u.askForReviewOnce()
 	}
 	u.invalidate(winRect{0, 0, u.width, u.height})
 }
@@ -3181,4 +3202,55 @@ func historyLine() string {
 		return "" // the note above already says history stays on this PC
 	}
 	return "History is stored in " + dataDir() + "\n"
+}
+
+// openLink opens a link the person picked. If Windows can't, it says where to go instead.
+func (u *winUI) openLink(url string) {
+	verb, _ := syscall.UTF16PtrFromString("open")
+	target, _ := syscall.UTF16PtrFromString(url)
+	r, _, _ := procShellExecuteW.Call(u.hwnd, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, 1)
+	if r > 32 {
+		return
+	}
+	switch {
+	case strings.HasPrefix(url, "mailto:"):
+		u.showSettingsMsg("Windows couldn't open an email app. You can write to " + SupportEmail + ".")
+	case strings.HasPrefix(url, "ms-windows-store:"):
+		u.showSettingsMsg("Windows couldn't open the Microsoft Store. You can rate DropTrace on its Store page.")
+	default:
+		u.showSettingsMsg("Windows couldn't open your browser. The page is " + url)
+	}
+}
+
+// sendFeedback lets the person pick how to send feedback, without forcing a desktop
+// email app on people who use webmail.
+func (u *winUI) sendFeedback() {
+	switch askFeedback(u.hwnd) {
+	case feedbackWeb:
+		u.openLink(FeedbackURL)
+	case feedbackCopyEmail:
+		if copyText(u.hwnd, SupportEmail) {
+			u.showSettingsMsg("Copied " + SupportEmail + ". Paste it into your email.")
+			u.setInfo = true
+		} else {
+			u.showSettingsMsg("Couldn't copy " + SupportEmail + ". Another app may be using the clipboard.")
+		}
+	case feedbackMailApp:
+		u.openLink(FeedbackMailto())
+	}
+}
+
+// askForReviewOnce shows the one-time Rate it / Send feedback / Not now box. It records
+// that before opening, so nothing can make it come back, whatever the person picks.
+func (u *winUI) askForReviewOnce() {
+	dir := dataDir()
+	if !ReviewPromptDue(dir) || !MarkReviewPromptShown(dir) {
+		return
+	}
+	switch askReview(u.hwnd) {
+	case reviewRate:
+		u.openLink(ReviewURL)
+	case reviewFeedback:
+		u.sendFeedback()
+	}
 }

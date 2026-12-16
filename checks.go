@@ -46,6 +46,7 @@ type Checker struct {
 	lastFull  time.Time
 	gateway   string
 	gatewayUp bool
+	gwPings   bool // the router answered a ping in the last full check
 	dnsUp     bool
 	last      Sample
 	failing   bool
@@ -82,7 +83,7 @@ func (c *Checker) Check(ctx context.Context, now time.Time) Sample {
 }
 
 func (c *Checker) fast(gw string) (Sample, bool) {
-	s := Sample{HasRoute: true, Gateway: gw, GatewayUp: c.gatewayUp, DNSUp: c.dnsUp, GatewayMs: -1, LatencyMs: -1}
+	s := Sample{HasRoute: true, Gateway: gw, DNSUp: c.dnsUp, GatewayMs: -1, LatencyMs: -1}
 	target := publicIPs[c.next%len(publicIPs)]
 	c.next++
 	var gwOK bool
@@ -101,9 +102,17 @@ func (c *Checker) fast(gw string) (Sample, bool) {
 		return s, false
 	}
 	s.InternetUp, s.LatencyMs = true, pubMs
-	if gwOK {
+	switch {
+	case gwOK:
 		s.GatewayUp, s.GatewayMs = true, gwMs
 		c.gatewayUp = true
+	case c.gwPings:
+		// The router answered pings before and stopped, so let a full check decide
+		// instead of showing the old "up" from the cache.
+		return s, false
+	default:
+		// Some routers never answer pings. Keep the last full check's answer for them.
+		s.GatewayUp = c.gatewayUp
 	}
 	c.last = s
 	return s, true
@@ -111,6 +120,7 @@ func (c *Checker) fast(gw string) (Sample, bool) {
 
 func (c *Checker) fullCheck(ctx context.Context, gw string, now time.Time) Sample {
 	s := Sample{HasRoute: true, Gateway: gw, GatewayMs: -1, LatencyMs: -1}
+	gwPinged := false
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
@@ -120,6 +130,7 @@ func (c *Checker) fullCheck(ctx context.Context, gw string, now time.Time) Sampl
 		}
 		if ok, ms := c.net.Ping(gw, fullPingWait); ok {
 			s.GatewayUp, s.GatewayMs = true, ms
+			gwPinged = true
 		} else {
 			s.GatewayUp = c.net.GatewayTCP(ctx, gw)
 		}
@@ -156,7 +167,7 @@ func (c *Checker) fullCheck(ctx context.Context, gw string, now time.Time) Sampl
 	wg.Wait()
 
 	c.noPing = s.InternetUp && !pinged
-	c.lastFull, c.gateway, c.gatewayUp, c.dnsUp = now, gw, s.GatewayUp, s.DNSUp
+	c.lastFull, c.gateway, c.gatewayUp, c.gwPings, c.dnsUp = now, gw, s.GatewayUp, gwPinged, s.DNSUp
 	c.failing = !s.InternetUp || !s.DNSUp
 	c.last = s
 	return s

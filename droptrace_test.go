@@ -282,9 +282,9 @@ func TestCSVExport(t *testing.T) {
 }
 
 type fakeNet struct {
-	mu                           sync.Mutex
-	route, gwPing, pub, tls, dns bool
-	pings, tlsCalls, dnsCalls    int
+	mu                                  sync.Mutex
+	route, gwPing, gwTCP, pub, tls, dns bool
+	pings, tlsCalls, dnsCalls           int
 }
 
 func (f *fakeNet) Route() (string, bool) { return "192.168.1.1", f.route }
@@ -297,8 +297,12 @@ func (f *fakeNet) Ping(ip string, _ time.Duration) (bool, int) {
 	}
 	return f.pub, 20
 }
-func (f *fakeNet) LinkDown() bool                          { return false }
-func (f *fakeNet) GatewayTCP(context.Context, string) bool { return false }
+func (f *fakeNet) LinkDown() bool { return false }
+func (f *fakeNet) GatewayTCP(context.Context, string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gwTCP
+}
 func (f *fakeNet) PublicTLS(context.Context) (bool, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -734,5 +738,41 @@ func TestImportLegacyHistoryCopiesOnce(t *testing.T) {
 	// Nothing to import.
 	if ok, err := importLegacyHistory(t.TempDir(), filepath.Join(t.TempDir(), "x")); ok || err != nil {
 		t.Fatalf("got %v %v", ok, err)
+	}
+}
+
+// The fast check used to copy the router's "up" from the last full check, so the
+// router stayed up after it stopped answering.
+func TestFastCheckDoesNotKeepStaleRouterUp(t *testing.T) {
+	f := &fakeNet{route: true, gwPing: true, pub: true, tls: true, dns: true}
+	c := NewChecker(f)
+	now := baseTime
+	if s := c.Check(context.Background(), now); !s.GatewayUp {
+		t.Fatalf("first check: %+v", s)
+	}
+	f.mu.Lock()
+	f.gwPing = false
+	f.mu.Unlock()
+	now = now.Add(2 * time.Second)
+	if s := c.Check(context.Background(), now); s.GatewayUp {
+		t.Fatalf("router stopped answering but still shows up: %+v", s)
+	}
+}
+
+// A router that never answers pings but answers on TCP keeps its full-check answer.
+func TestFastCheckKeepsTCPOnlyRouterUp(t *testing.T) {
+	f := &fakeNet{route: true, gwPing: false, gwTCP: true, pub: true, tls: true, dns: true}
+	c := NewChecker(f)
+	now := baseTime
+	if s := c.Check(context.Background(), now); !s.GatewayUp {
+		t.Fatalf("first check: %+v", s)
+	}
+	dns := f.dnsCalls
+	now = now.Add(2 * time.Second)
+	if s := c.Check(context.Background(), now); !s.GatewayUp {
+		t.Fatalf("TCP-only router dropped to down: %+v", s)
+	}
+	if f.dnsCalls != dns {
+		t.Fatalf("a TCP-only router shouldn't force a full check every round")
 	}
 }
