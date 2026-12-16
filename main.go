@@ -8,13 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"time"
 )
 
 // Version and DonateURL can be set when building, for example:
 // go build -ldflags "-X main.DonateURL=https://ko-fi.com/yourname"
 var (
-	Version   = "0.3.10"
+	Version   = "0.3.12"
 	DonateURL = ""
 	// ProStoreURL opens DropTrace Pro's Microsoft Store page.
 	ProStoreURL = "ms-windows-store://pdp/?ProductId=9PDG877VL6GP"
@@ -23,6 +24,20 @@ var (
 	// MoreAppsURL opens the Second Shift Software site.
 	MoreAppsURL = "https://secondshift.software"
 )
+
+// Links for rating DropTrace and sending feedback. The app itself sends nothing.
+const (
+	StoreID      = "9P0S0B1RCX70"
+	ReviewURL    = "ms-windows-store://review/?ProductId=" + StoreID
+	SupportEmail = "support@secondshift.software"
+)
+
+// FeedbackMailto opens a new email to support with the app and version in the subject.
+// Nothing else goes in it: no history, no addresses.
+func FeedbackMailto() string {
+	subject := "DropTrace " + Version + " feedback"
+	return "mailto:" + SupportEmail + "?subject=" + strings.ReplaceAll(subject, " ", "%20")
+}
 
 // PlatformUI is the app window and tray icon.
 type PlatformUI interface {

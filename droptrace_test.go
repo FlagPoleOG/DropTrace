@@ -282,9 +282,9 @@ func TestCSVExport(t *testing.T) {
 }
 
 type fakeNet struct {
-	mu                           sync.Mutex
-	route, gwPing, pub, tls, dns bool
-	pings, tlsCalls, dnsCalls    int
+	mu                                  sync.Mutex
+	route, gwPing, gwTCP, pub, tls, dns bool
+	pings, tlsCalls, dnsCalls           int
 }
 
 func (f *fakeNet) Route() (string, bool) { return "192.168.1.1", f.route }
@@ -297,8 +297,12 @@ func (f *fakeNet) Ping(ip string, _ time.Duration) (bool, int) {
 	}
 	return f.pub, 20
 }
-func (f *fakeNet) LinkDown() bool                          { return false }
-func (f *fakeNet) GatewayTCP(context.Context, string) bool { return false }
+func (f *fakeNet) LinkDown() bool { return false }
+func (f *fakeNet) GatewayTCP(context.Context, string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gwTCP
+}
 func (f *fakeNet) PublicTLS(context.Context) (bool, int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -734,5 +738,142 @@ func TestImportLegacyHistoryCopiesOnce(t *testing.T) {
 	// Nothing to import.
 	if ok, err := importLegacyHistory(t.TempDir(), filepath.Join(t.TempDir(), "x")); ok || err != nil {
 		t.Fatalf("got %v %v", ok, err)
+	}
+}
+
+// The fast check used to copy the router's "up" from the last full check, so the
+// router stayed up after it stopped answering.
+func TestFastCheckDoesNotKeepStaleRouterUp(t *testing.T) {
+	f := &fakeNet{route: true, gwPing: true, pub: true, tls: true, dns: true}
+	c := NewChecker(f)
+	now := baseTime
+	if s := c.Check(context.Background(), now); !s.GatewayUp {
+		t.Fatalf("first check: %+v", s)
+	}
+	f.mu.Lock()
+	f.gwPing = false
+	f.mu.Unlock()
+	now = now.Add(2 * time.Second)
+	if s := c.Check(context.Background(), now); s.GatewayUp {
+		t.Fatalf("router stopped answering but still shows up: %+v", s)
+	}
+}
+
+// A router that never answers pings but answers on TCP keeps its full-check answer.
+func TestFastCheckKeepsTCPOnlyRouterUp(t *testing.T) {
+	f := &fakeNet{route: true, gwPing: false, gwTCP: true, pub: true, tls: true, dns: true}
+	c := NewChecker(f)
+	now := baseTime
+	if s := c.Check(context.Background(), now); !s.GatewayUp {
+		t.Fatalf("first check: %+v", s)
+	}
+	dns := f.dnsCalls
+	now = now.Add(2 * time.Second)
+	if s := c.Check(context.Background(), now); !s.GatewayUp {
+		t.Fatalf("TCP-only router dropped to down: %+v", s)
+	}
+	if f.dnsCalls != dns {
+		t.Fatalf("a TCP-only router shouldn't force a full check every round")
+	}
+}
+
+func TestOneSlowLookupOnABusyConnectionIsNotAnOutage(t *testing.T) {
+	f := &fakeNet{route: true, gwPing: true, pub: true, dns: true}
+	c := NewChecker(f)
+	st, _ := OpenStore(t.TempDir())
+	m := NewMonitor(st)
+	now := baseTime
+	s := c.Check(context.Background(), now)
+	s.Time = now
+	m.Step(s)
+	f.mu.Lock()
+	f.dns = false
+	f.mu.Unlock()
+	now = now.Add(fullCheckEvery) // the next periodic lookup gets no answer
+	for i := 0; i < dnsMissesToFail-1; i++ {
+		s := c.Check(context.Background(), now)
+		if !s.DNSUp || !s.DNSSlow {
+			t.Fatalf("miss %d: got %+v, want lookups still up but slow", i+1, s)
+		}
+		s.Time = now
+		now = now.Add(time.Second)
+		if st := m.Step(s); st.State != "online" {
+			t.Fatalf("miss %d opened an outage: %+v", i+1, st)
+		}
+	}
+	f.mu.Lock()
+	f.dns = true
+	f.mu.Unlock()
+	if s := c.Check(context.Background(), now); !s.DNSUp || s.DNSSlow {
+		t.Fatalf("got %+v after lookups answered again", s)
+	}
+}
+
+func TestLookupsThatKeepFailingAreReported(t *testing.T) {
+	f := &fakeNet{route: true, gwPing: true, pub: true, dns: false}
+	c := NewChecker(f)
+	var s Sample
+	for i := 0; i < dnsMissesToFail; i++ {
+		s = c.Check(context.Background(), baseTime.Add(time.Duration(i)*time.Second))
+	}
+	if s.DNSUp || Classify(s, true) != CauseDNS {
+		t.Fatalf("got %+v, want lookups down", s)
+	}
+}
+
+func TestLookupMissesDuringAnInternetOutageDontCount(t *testing.T) {
+	f := &fakeNet{route: true, gwPing: true, pub: false, tls: false, dns: false}
+	c := NewChecker(f)
+	now := baseTime
+	for i := 0; i < 5; i++ {
+		c.Check(context.Background(), now)
+		now = now.Add(time.Second)
+	}
+	f.mu.Lock()
+	f.pub = true
+	f.mu.Unlock()
+	if s := c.Check(context.Background(), now); !s.InternetUp || !s.DNSUp {
+		t.Fatalf("got %+v, want the first miss after the internet returns to be forgiven", s)
+	}
+}
+
+func TestStillRunningLookupIsJoinedNotFailed(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	started := 0
+	r := dnsRunner{query: func(string) bool {
+		mu.Lock()
+		started++
+		mu.Unlock()
+		<-release
+		return true
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	if r.Lookup(ctx, []string{"a"}) {
+		t.Fatal("unanswered lookup reported as answered")
+	}
+	cancel()
+	done := make(chan bool)
+	go func() { done <- r.Lookup(context.Background(), []string{"a"}) }()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	if !<-done {
+		t.Fatal("second check didn't get the running lookup's answer")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if started != 1 {
+		t.Fatalf("started %d lookups, want 1", started)
+	}
+}
+
+func TestFailedLookupsReturnWithoutWaitingOut(t *testing.T) {
+	r := dnsRunner{query: func(string) bool { return false }}
+	start := time.Now()
+	if r.Lookup(context.Background(), []string{"a", "b", "c"}) {
+		t.Fatal("failed lookups reported as answered")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("waited for the timeout even though every lookup had failed")
 	}
 }

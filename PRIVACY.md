@@ -1,6 +1,6 @@
 # DropTrace privacy policy
 
-Last updated: November 18, 2026
+Last updated: December 10, 2026
 
 DropTrace is built to work without collecting your data. It has no account, ads, analytics,
 or telemetry, and Second Shift Software doesn't receive anything from the app.
@@ -32,9 +32,16 @@ connection was made. Their own privacy policies apply.
 
 **See DropTrace Pro** opens its page in the Microsoft Store. Microsoft's privacy policy applies there.
 
-**Send feedback** opens a form on the Second Shift Software website in your browser. The form is
-a Google Form, so Google's privacy policy applies to what you type there. DropTrace doesn't send
-anything with it. **More from Second Shift** opens the same website.
+**Rate & review** opens the Microsoft Store's review box. Microsoft's privacy policy applies there.
+
+**Send feedback** lets you pick how to reach us. The feedback page on the Second Shift Software
+website is a Google Form, so Google's privacy policy applies to what you type there. You can
+also copy our email address, or open your email app with a new message whose subject is the app
+name and version. DropTrace doesn't add anything else to it and doesn't send it for you.
+**More from Second Shift** opens the website.
+
+Once, DropTrace asks if you'd like to rate it or send feedback. It saves the date it asked on
+your PC so it never asks again. Nothing is sent unless you choose one of the links above.
 
 ## Contact
 

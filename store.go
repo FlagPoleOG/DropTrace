@@ -431,6 +431,19 @@ func (s *Store) DayCoverage(from time.Time) map[string]float64 {
 }
 
 // Clear deletes all outage and monitoring history.
+// MonitoredDays counts the days DropTrace has logged anything.
+func (s *Store) MonitoredDays() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, secs := range s.data.Days {
+		if secs > 0 {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *Store) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
