@@ -32,6 +32,80 @@ func pingAnswerInvalid(code uintptr, took, wait time.Duration) bool {
 }
 
 const (
+	// dnsWait is how long one check waits for a lookup. A busy connection can delay
+	// answers by seconds, so this is far longer than a ping wait.
+	dnsWait = 5 * time.Second
+	// dnsMissesToFail is how many full checks in a row must get no lookup answer
+	// before lookups count as down. One slow or lost answer on a busy connection
+	// isn't an outage.
+	dnsMissesToFail = 3
+)
+
+// dnsLookup is one lookup that may still be running.
+type dnsLookup struct {
+	done chan struct{}
+	ok   bool
+}
+
+// dnsRunner runs lookups that can't be cancelled. A name whose last lookup is still
+// running joins that lookup instead of starting another. It never counts a lookup as
+// failed only because it is still waiting for an answer.
+type dnsRunner struct {
+	query   func(name string) bool
+	mu      sync.Mutex
+	running map[string]*dnsLookup
+}
+
+// Lookup reports whether any name got an answer within dnsWait.
+func (r *dnsRunner) Lookup(ctx context.Context, names []string) bool {
+	ctx, cancel := context.WithTimeout(ctx, dnsWait)
+	defer cancel()
+	runs := make([]*dnsLookup, len(names))
+	r.mu.Lock()
+	if r.running == nil {
+		r.running = map[string]*dnsLookup{}
+	}
+	for i, name := range names {
+		l := r.running[name]
+		if l == nil {
+			l = &dnsLookup{done: make(chan struct{})}
+			r.running[name] = l
+			go func(name string, l *dnsLookup) {
+				l.ok = r.query(name)
+				r.mu.Lock()
+				delete(r.running, name)
+				r.mu.Unlock()
+				close(l.done)
+			}(name, l)
+		}
+		runs[i] = l
+	}
+	r.mu.Unlock()
+
+	results := make(chan bool, len(runs))
+	for _, l := range runs {
+		go func(l *dnsLookup) {
+			select {
+			case <-l.done:
+				results <- l.ok
+			case <-ctx.Done():
+			}
+		}(l)
+	}
+	for range runs {
+		select {
+		case ok := <-results:
+			if ok {
+				return true
+			}
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return false
+}
+
+const (
 	fullCheckEvery = 30 * time.Second
 	noPingEvery    = 5 * time.Second
 	fastPingWait   = 900 * time.Millisecond
@@ -48,13 +122,14 @@ type Checker struct {
 	gatewayUp bool
 	gwPings   bool // the router answered a ping in the last full check
 	dnsUp     bool
+	dnsMisses int // full checks in a row whose lookups got no answer
 	last      Sample
 	failing   bool
 	noPing    bool
 }
 
 // NewChecker creates a checker that uses the given network tools.
-func NewChecker(n NetOps) *Checker { return &Checker{net: n} }
+func NewChecker(n NetOps) *Checker { return &Checker{net: n, dnsUp: true} }
 
 // Check runs one round. now is passed in so tests can control time.
 func (c *Checker) Check(ctx context.Context, now time.Time) Sample {
@@ -84,6 +159,7 @@ func (c *Checker) Check(ctx context.Context, now time.Time) Sample {
 
 func (c *Checker) fast(gw string) (Sample, bool) {
 	s := Sample{HasRoute: true, Gateway: gw, DNSUp: c.dnsUp, GatewayMs: -1, LatencyMs: -1}
+	s.DNSSlow = c.dnsUp && c.dnsMisses > 0
 	target := publicIPs[c.next%len(publicIPs)]
 	c.next++
 	var gwOK bool
@@ -135,9 +211,10 @@ func (c *Checker) fullCheck(ctx context.Context, gw string, now time.Time) Sampl
 			s.GatewayUp = c.net.GatewayTCP(ctx, gw)
 		}
 	}()
+	dnsOK := false
 	go func() {
 		defer wg.Done()
-		s.DNSUp = c.net.DNS(ctx)
+		dnsOK = c.net.DNS(ctx)
 	}()
 
 	// Any public server answering a ping is enough. TLS is only the fallback.
@@ -165,10 +242,33 @@ func (c *Checker) fullCheck(ctx context.Context, gw string, now time.Time) Sampl
 		s.InternetUp, _ = c.net.PublicTLS(ctx)
 	}
 	wg.Wait()
+	c.noteDNS(dnsOK, s.InternetUp)
+	s.DNSUp = c.dnsUp
+	s.DNSSlow = c.dnsUp && c.dnsMisses > 0
 
 	c.noPing = s.InternetUp && !pinged
 	c.lastFull, c.gateway, c.gatewayUp, c.gwPings, c.dnsUp = now, gw, s.GatewayUp, gwPinged, s.DNSUp
-	c.failing = !s.InternetUp || !s.DNSUp
+	// Keep checking fully while lookups are unanswered, so a real problem is confirmed
+	// or cleared within seconds.
+	c.failing = !s.InternetUp || !s.DNSUp || c.dnsMisses > 0
 	c.last = s
 	return s
+}
+
+// noteDNS updates the lookup state from one full check. Lookups count as down only
+// after several checks in a row got no answer while the internet itself answered.
+func (c *Checker) noteDNS(ok, internetUp bool) {
+	switch {
+	case ok:
+		c.dnsUp, c.dnsMisses = true, 0
+	case !internetUp:
+		// Lookups can't work without the internet, so a miss here says nothing about
+		// them. Start counting again once the internet is back.
+		c.dnsUp, c.dnsMisses = true, 0
+	default:
+		c.dnsMisses++
+		if c.dnsMisses >= dnsMissesToFail {
+			c.dnsUp = false
+		}
+	}
 }

@@ -42,6 +42,7 @@ type Sample struct {
 	GatewayMs  int // -1 when this check didn't time the router
 	InternetUp bool
 	DNSUp      bool
+	DNSSlow    bool // lookups worked recently, but the latest got no answer in time
 	LinkDown   bool // the route's adapter lost its link
 	LatencyMs  int  // -1 when this check didn't time the internet
 }
@@ -313,7 +314,9 @@ func (m *Monitor) hops(s Sample) []Hop {
 			detail = "Reachable in " + msText(s.LatencyMs)
 		}
 		h[2] = Hop{"Internet", "up", detail}
-		if s.DNSUp {
+		if s.DNSSlow {
+			h[3] = Hop{"Website lookups", "up", "Slow to answer, likely a busy connection"}
+		} else if s.DNSUp {
 			h[3] = Hop{"Website lookups", "up", "Working"}
 		} else {
 			h[3] = Hop{"Website lookups", "down", "Website names aren't being found"}

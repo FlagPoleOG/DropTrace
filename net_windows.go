@@ -15,10 +15,10 @@ import (
 )
 
 type winNet struct {
-	dnsBusy [3]atomic.Bool
+	dns dnsRunner
 }
 
-func newNetOps() NetOps { return &winNet{} }
+func newNetOps() NetOps { return &winNet{dns: dnsRunner{query: dnsQuery}} }
 
 var publicTargets = []struct{ ip, sni string }{
 	{"1.1.1.1", "one.one.one.one"},
@@ -26,7 +26,7 @@ var publicTargets = []struct{ ip, sni string }{
 	{"9.9.9.9", "dns.quad9.net"},
 }
 
-var dnsNames = [3]string{"www.microsoft.com", "www.cloudflare.com", "dns.google"}
+var dnsNames = []string{"www.microsoft.com", "www.cloudflare.com", "dns.google"}
 
 // Route asks Windows which router it would use to reach the internet.
 func (*winNet) Route() (string, bool) { return bestGateway() }
@@ -197,33 +197,7 @@ func (*winNet) PublicTLS(ctx context.Context) (bool, int) {
 }
 
 // DNS bypasses the Windows cache, which could hide a failure during an outage.
-func (p *winNet) DNS(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	results := make(chan bool, len(dnsNames))
-	for i := range dnsNames {
-		// DnsQuery can't be cancelled, so never stack up more than one per name.
-		if !p.dnsBusy[i].CompareAndSwap(false, true) {
-			results <- false
-			continue
-		}
-		go func(i int) {
-			defer p.dnsBusy[i].Store(false)
-			results <- dnsQuery(dnsNames[i])
-		}(i)
-	}
-	for range dnsNames {
-		select {
-		case ok := <-results:
-			if ok {
-				return true
-			}
-		case <-ctx.Done():
-			return false
-		}
-	}
-	return false
-}
+func (p *winNet) DNS(ctx context.Context) bool { return p.dns.Lookup(ctx, dnsNames) }
 
 func dnsQuery(name string) bool {
 	const (
