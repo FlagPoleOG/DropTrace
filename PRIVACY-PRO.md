@@ -1,6 +1,6 @@
 # DropTrace Pro privacy policy
 
-Last updated: November 18, 2026
+Last updated: December 5, 2026
 
 DropTrace Pro has no account, ads, analytics, or telemetry. Second Shift Software doesn't receive anything from the app, and the app never sends your history anywhere on its own.
 
@@ -43,6 +43,14 @@ The Lag Test only runs when you agree and start it. It uses Measurement Lab (M-L
 ## Automatic Actions
 
 If you set up an action, DropTrace Pro runs the program or opens the web address you chose when its trigger happens. Whatever you connect it to receives that request.
+
+## Standalone version (Ko-fi)
+
+The Microsoft Store version checks nothing with us and has no license key. If you use the standalone version sold on Ko-fi:
+
+- **Update checks:** About once a day (or when you click **Check for updates** in Settings), the app checks `secondshift.software` (`latest.json` and `latest.json.sig`) for a newer version. Nothing about you, your PC, or your history is sent. You can turn automatic checks off in Settings.
+- **License key:** Your key stays on your PC (`license.json`) and is checked offline with no internet call.
+- **Buying and delivery:** Ko-fi handles your purchase, and your key email comes from `support@secondshift.software` through our mail provider (Spacemail). Your name and email go inside the key so the app can show who it is licensed to.
 
 ## Wi-Fi and location
 
