@@ -66,3 +66,6 @@ CSV export, and PDF report.
 ## License
 
 [MIT](LICENSE)
+
+The headings use [Archivo](https://github.com/Omnibus-Type/Archivo), under the SIL Open Font
+License (`fonts/OFL.txt`).

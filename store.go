@@ -477,25 +477,26 @@ const (
 	ThemeSystem = "system"
 	ThemeLight  = "light"
 	ThemeDark   = "dark"
+	ThemeDim    = "dim" // dark, with the color across the top turned down
 )
 
 func normalizeTheme(v string) string {
 	switch v {
-	case ThemeLight, ThemeDark, ThemeSystem:
+	case ThemeLight, ThemeDark, ThemeDim, ThemeSystem:
 		return v
 	default:
 		return ThemeSystem
 	}
 }
 
-// Theme returns the saved appearance choice ("system", "light", or "dark").
+// Theme returns the saved appearance choice ("system", "light", "dark" or "dim").
 func (s *Store) Theme() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return normalizeTheme(s.data.Theme)
 }
 
-// SetTheme saves the appearance choice ("system", "light", or "dark").
+// SetTheme saves the appearance choice ("system", "light", "dark" or "dim").
 func (s *Store) SetTheme(theme string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"log"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,29 +82,6 @@ var (
 	procSetBkColor             = gdi32.NewProc("SetBkColor")
 	procSetBkMode              = gdi32.NewProc("SetBkMode")
 	procCreateFontW            = gdi32.NewProc("CreateFontW")
-
-	procGdiplusStartup      = gdiplus.NewProc("GdiplusStartup")
-	procGdipCreateFromHDC   = gdiplus.NewProc("GdipCreateFromHDC")
-	procGdipDeleteGraphics  = gdiplus.NewProc("GdipDeleteGraphics")
-	procGdipSetSmoothing    = gdiplus.NewProc("GdipSetSmoothingMode")
-	procGdipCreateSolidFill = gdiplus.NewProc("GdipCreateSolidFill")
-	procGdipDeleteBrush     = gdiplus.NewProc("GdipDeleteBrush")
-	procGdipCreatePen1      = gdiplus.NewProc("GdipCreatePen1")
-	procGdipDeletePen       = gdiplus.NewProc("GdipDeletePen")
-	procGdipSetPenDashStyle = gdiplus.NewProc("GdipSetPenDashStyle")
-	procGdipFillEllipseI    = gdiplus.NewProc("GdipFillEllipseI")
-	procGdipDrawEllipseI    = gdiplus.NewProc("GdipDrawEllipseI")
-	procGdipDrawLineI       = gdiplus.NewProc("GdipDrawLineI")
-	procGdipDrawLinesI      = gdiplus.NewProc("GdipDrawLinesI")
-	procGdipFillRectangleI  = gdiplus.NewProc("GdipFillRectangleI")
-	procGdipDrawRectangleI  = gdiplus.NewProc("GdipDrawRectangleI")
-	procGdipCreatePath      = gdiplus.NewProc("GdipCreatePath")
-	procGdipAddPathArcI     = gdiplus.NewProc("GdipAddPathArcI")
-	procGdipAddPathLine2I   = gdiplus.NewProc("GdipAddPathLine2I")
-	procGdipClosePathFigure = gdiplus.NewProc("GdipClosePathFigure")
-	procGdipFillPath        = gdiplus.NewProc("GdipFillPath")
-	procGdipDrawPath        = gdiplus.NewProc("GdipDrawPath")
-	procGdipDeletePath      = gdiplus.NewProc("GdipDeletePath")
 
 	procInitCommonControlsEx  = comctl32.NewProc("InitCommonControlsEx")
 	procImageListCreate       = comctl32.NewProc("ImageList_Create")
@@ -209,7 +185,10 @@ const (
 	viewHistory
 	viewReport
 	viewSettings
+	viewCount
 )
+
+const appName = "DropTrace"
 
 const (
 	kindNav = iota
@@ -218,6 +197,8 @@ const (
 	kindSecondary
 	kindDanger
 	kindCheck
+	kindQuiet // outlined, for things that are there if you want them
+	kindTheme // a small picture of a theme
 )
 
 const (
@@ -236,6 +217,7 @@ const (
 	idEditName, idEditProvider, idEditAcct   = 401, 402, 403
 	idList                                   = 501
 	idThemeSystem, idThemeLight, idThemeDark = 502, 503, 504
+	idThemeDim                               = 505
 	menuOpen, menuExit                       = 1, 2
 )
 
@@ -385,13 +367,6 @@ type trackMouse struct {
 
 type initCommon struct{ size, icc uint32 }
 
-type gdipInput struct {
-	version  uint32
-	callback uintptr
-	noThread int32
-	noCodecs int32
-}
-
 type highContrast struct {
 	cbSize            uint32
 	dwFlags           uint32
@@ -433,91 +408,10 @@ func wstr(s string) *uint16 {
 
 // ---- Colors ----
 
-type palette struct {
-	bg, surface, panel, input, ink, muted, line, track, accent, accentInk, up, down, warn, unk uint32
-	upTint, warnTint, downTint, shadow                                                         uint32 // soft hero tints and card shadow
-	dark, hc                                                                                   bool
-}
-
-var lightTheme = palette{
-	bg: 0xE9EEF3, surface: 0xFFFFFF, panel: 0xFFFFFF, input: 0xE9EEF3,
-	ink: 0x132230, muted: 0x4F5E6B, line: 0xDCE3EA, track: 0xDDE4EB,
-	accent: 0x0A56BD, accentInk: 0xFFFFFF,
-	up: 0x17744A, down: 0xC02E25, warn: 0xC98A12, unk: 0x6B7A84,
-	upTint: 0xEAF6EF, warnTint: 0xFBF3E1, downTint: 0xFCECEA, shadow: 0x0F2133,
-}
-var darkTheme = palette{
-	bg: 0x0F171D, surface: 0x1D2932, panel: 0x1D2932, input: 0x141E25,
-	ink: 0xE9EFF2, muted: 0xA3B2BC, line: 0x2D3B45, track: 0x2A3843,
-	accent: 0x5AB0FF, accentInk: 0x06182A,
-	up: 0x54C991, down: 0xFF8378, warn: 0xE5A93B, unk: 0x9AA9B3,
-	upTint: 0x17322A, warnTint: 0x2F2B1C, downTint: 0x372127, shadow: 0x000000,
-	dark: true,
-}
-
-// mix blends a toward b; f=0 gives a, f=1 gives b.
-func mix(a, b uint32, f float64) uint32 {
-	ch := func(s uint) uint32 {
-		x, y := float64((a>>s)&0xFF), float64((b>>s)&0xFF)
-		return uint32(math.Round(x+(y-x)*f)) << s
-	}
-	return ch(16) | ch(8) | ch(0)
-}
-
-// relLuminance is the WCAG relative luminance of an 0xRRGGBB color.
-func relLuminance(rgb uint32) float64 {
-	lin := func(v uint32) float64 {
-		c := float64(v) / 255
-		if c <= 0.03928 {
-			return c / 12.92
-		}
-		return math.Pow((c+0.055)/1.055, 2.4)
-	}
-	return 0.2126*lin((rgb>>16)&0xFF) + 0.7152*lin((rgb>>8)&0xFF) + 0.0722*lin(rgb&0xFF)
-}
-
-// contrastRatio is the WCAG contrast ratio between two colors (1 to 21).
-func contrastRatio(a, b uint32) float64 {
-	la, lb := relLuminance(a), relLuminance(b)
-	if la < lb {
-		la, lb = lb, la
-	}
-	return (la + 0.05) / (lb + 0.05)
-}
-
-// tone returns a soft tonal fill of c over bg. High contrast keeps the plain system background.
-func (t palette) tone(c, bg uint32, f float64) uint32 {
-	if t.hc {
-		return bg
-	}
-	return mix(bg, c, f)
-}
-
-// stateTint is the hero card fill for a connection state.
-func (t palette) stateTint(state string) uint32 {
-	if t.hc {
-		return t.surface
-	}
-	switch state {
-	case "online":
-		return t.upTint
-	case "outage":
-		return t.downTint
-	}
-	return t.warnTint
-}
-
 func sysColor(index int32) uint32 {
 	r, _, _ := procGetSysColor.Call(uintptr(index))
 	c := uint32(r)
 	return (c&0xFF)<<16 | c&0xFF00 | (c>>16)&0xFF
-}
-
-func colorLuminance(rgb uint32) float64 {
-	r := float64((rgb>>16)&0xFF) / 255.0
-	g := float64((rgb>>8)&0xFF) / 255.0
-	b := float64(rgb&0xFF) / 255.0
-	return 0.2126*r + 0.7152*g + 0.0722*b
 }
 
 func systemHighContrast() bool {
@@ -527,44 +421,12 @@ func systemHighContrast() bool {
 }
 
 func highContrastPalette() palette {
-	win := sysColor(colorWindow)
-	text := sysColor(colorWindowText)
-	hi := sysColor(colorHighlight)
-	hiText := sysColor(colorHighlightText)
-	btn := sysColor(colorBtnFace)
-	gray := sysColor(colorGrayText)
-	return palette{
-		bg: win, surface: win, panel: win, input: win,
-		ink: text, muted: gray, line: text, track: btn,
-		accent: hi, accentInk: hiText,
-		up: text, down: hi, warn: text, unk: gray,
-		upTint: win, warnTint: win, downTint: win,
-		dark: colorLuminance(win) < 0.5,
-		hc:   true,
-	}
-}
-
-func choosePalette(choice string, sysDark, highContrast bool, hc palette) palette {
-	if highContrast {
-		return hc
-	}
-	switch normalizeTheme(choice) {
-	case ThemeLight:
-		return lightTheme
-	case ThemeDark:
-		return darkTheme
-	default:
-		if sysDark {
-			return darkTheme
-		}
-		return lightTheme
-	}
+	return hcPalette(sysColor(colorWindow), sysColor(colorWindowText), sysColor(colorHighlight), sysColor(colorHighlightText))
 }
 
 func colorRef(c uint32) uintptr {
 	return uintptr((c>>16)&0xFF | c&0xFF00 | (c&0xFF)<<16)
 }
-func argb(c uint32, a uint32) uintptr { return uintptr(a<<24 | c&0xFFFFFF) }
 
 func systemUsesDark() bool {
 	var k syscall.Handle
@@ -582,29 +444,16 @@ func systemUsesDark() bool {
 // ---- Window state ----
 
 type control struct {
-	hwnd   uintptr
-	id     int
-	kind   int
-	text   string
-	view   int // -1 means every view
-	on     bool
-	hover  bool
-	onCard bool
-	orig   uintptr
-}
-
-type label struct {
-	view  int
-	text  string
-	font  uintptr
-	color *uint32
-	r     winRect
-	flags uintptr
-}
-
-type markRect struct {
-	r    winRect
-	text string
+	hwnd    uintptr
+	id      int
+	kind    int
+	text    string
+	view    int // -1 means every view
+	on      bool
+	hover   bool
+	onField bool // drawn on the color field, not in the working area
+	orig    uintptr
+	at      winRect
 }
 
 type winUI struct {
@@ -615,7 +464,6 @@ type winUI struct {
 	visible      atomic.Bool
 	hwnd         uintptr
 	instance     uintptr
-	brandIcon    uintptr // app icon drawn in the header, sized for the current DPI
 	dpi          int32
 	width        int32
 	height       int32
@@ -632,18 +480,20 @@ type winUI struct {
 
 	memDC, memBmp, memOld uintptr
 	memW, memH            int32
-	pathDC, pathBmp       uintptr
-	pathOld               uintptr
-	pathKey               string
+	fieldDC, fieldBmp     uintptr // a kept picture of the color field
+	fieldOld              uintptr
+	fieldBmpW, fieldBmpH  int32
+	fieldStale            bool
+	dryPlace              bool // work out places without moving anything
+	c                     canvas
 	animUntil             atomic.Int64
 	animRunning           atomic.Bool
 	framePending          atomic.Bool
 	frameCount            int
 	frameWindow           time.Time
 	fps                   int
-	bgBrush, inputBrush   uintptr
-
-	fHero, fH2, fBody, fBold, fSmall, fFig, fTitle uintptr
+	inputBrush            uintptr
+	fBody                 uintptr // for the edit boxes and what screen readers see
 
 	controls map[int]*control
 	byHwnd   map[uintptr]*control
@@ -651,16 +501,18 @@ type winUI struct {
 	list     uintptr
 	listImg  uintptr     // blank image list that sets the list's row height
 	rows     [][3]string // list text, drawn by our own custom draw
-	colX     [4]int32    // column edges, relative to the list's left side
+	colX     [3]float64  // where each column's text starts
 	edits    map[int]uintptr
 
-	rcHeader, rcNavStrip, rcStatus, rcHero, rcPath, rcGraph, rcFoot, rcContent, rcStrips winRect
-	rcHistCard, rcListCard, rcRepCard1, rcRepCard2, rcSetCard1, rcSetCard2               winRect
-	rcListHead, rcBrand                                                                  winRect
-	repEditBoxes                                                                         [3]winRect
-	heroHead, heroDetail                                                                 string
-	heroOutage                                                                           bool
-	livePadV                                                                             int32
+	// Places, in 100% pixels.
+	w, h, fieldH, segX, settingsMid float64
+	inputs                          map[int]layoutBox
+	previewBox                      layoutBox
+	preview                         ReportData
+	previewBars                     []float64
+	previewWhen                     string
+	heroHead                        string // what the live layout was made for
+	heroLines                       int
 
 	// Set by the check goroutine, read on the window thread.
 	mu         sync.Mutex
@@ -682,7 +534,10 @@ type winUI struct {
 	outages  []Outage
 	weekOut  []Outage
 	coverage map[string]float64
-	marks    []markRect
+	marks    []markBox
+	todayOut []Outage
+	todayAt  time.Time // when todayOut was read
+	longest  time.Duration
 	repDays  int
 	repAll   bool
 	repMsg   string
@@ -690,7 +545,7 @@ type winUI struct {
 	setMsg   string
 	setInfo  bool // setMsg is a confirmation, not a problem
 	armed    bool
-	mouse    point
+	mouse    pt
 	mouseIn  bool
 	tracking bool
 }
@@ -699,7 +554,7 @@ var theUI *winUI
 
 func newPlatformUI(store *Store, mon *Monitor, startVisible bool) PlatformUI {
 	u := &winUI{store: store, mon: mon, startVisible: startVisible, icons: map[string]uintptr{}, ready: make(chan struct{}),
-		controls: map[int]*control{}, byHwnd: map[uintptr]*control{}, edits: map[int]uintptr{},
+		controls: map[int]*control{}, byHwnd: map[uintptr]*control{}, edits: map[int]uintptr{}, inputs: map[int]layoutBox{},
 		histDays: 30, repDays: 30, motion: true, view: viewLive}
 	u.status = mon.Status()
 	return u
@@ -737,11 +592,8 @@ func (u *winUI) Run() {
 	runtime.LockOSThread()
 	theUI = u
 
-	var token uintptr
-	in := gdipInput{version: 1}
-	if r, _, _ := procGdiplusStartup.Call(uintptr(unsafe.Pointer(&token)), uintptr(unsafe.Pointer(&in)), 0); r != 0 {
-		fatal(fmt.Sprintf("DropTrace couldn't start Windows graphics (GDI+ error %d).", r))
-	}
+	startGDIPlus()
+	loadFonts()
 	icc := initCommon{size: 8, icc: 0x1 | 0x4000} // list views and standard controls
 	_, _, _ = procInitCommonControlsEx.Call(uintptr(unsafe.Pointer(&icc)))
 
@@ -781,10 +633,9 @@ func (u *winUI) Run() {
 			u.dpi = int32(d)
 		}
 	}
-	u.loadBrandIcon()
 	u.applyTitleBar()
-	u.makeFonts()
 	u.createControls()
+	u.makeFonts()
 	u.applyListTheme()
 	u.icons["online"] = makeIcon(0x24, 0x9A, 0x5E)
 	u.icons["checking"] = makeIcon(0xE0, 0x9A, 0x12)
@@ -794,7 +645,6 @@ func (u *winUI) Run() {
 	u.addTrayIcon()
 	u.syncSettings()
 	u.setView(viewLive)
-	u.layout()
 	setShutdownHook(u.store)
 	close(u.ready)
 	if u.startVisible {
@@ -829,17 +679,12 @@ func (u *winUI) loadTheme() {
 	if u.store != nil {
 		choice = u.store.Theme()
 	}
-	u.theme = choosePalette(choice, systemUsesDark(), hc, hcPal)
-	if u.bgBrush != 0 {
-		_, _, _ = procDeleteObject.Call(u.bgBrush)
-		u.bgBrush = 0
-	}
+	u.theme = choosePalette(choice, u.status.State, systemUsesDark(), hc, hcPal)
+	u.c.dropBrushes()
 	if u.inputBrush != 0 {
 		_, _, _ = procDeleteObject.Call(u.inputBrush)
-		u.inputBrush = 0
 	}
-	u.bgBrush, _, _ = procCreateSolidBrush.Call(colorRef(u.theme.bg))
-	u.inputBrush, _, _ = procCreateSolidBrush.Call(colorRef(u.theme.input))
+	u.inputBrush, _, _ = procCreateSolidBrush.Call(colorRef(u.theme.surface))
 	var on uint32 = 1
 	u.motion = true
 	if r, _, _ := procSystemParametersInfoW.Call(0x1042, 0, uintptr(unsafe.Pointer(&on)), 0); r != 0 {
@@ -851,6 +696,7 @@ func (u *winUI) refreshTheme() {
 	u.loadTheme()
 	u.applyTitleBar()
 	u.applyListTheme()
+	u.layout() // the words on it carry their colors
 	for _, c := range u.controls {
 		_, _, _ = procInvalidateRect.Call(c.hwnd, 0, 0)
 	}
@@ -860,19 +706,36 @@ func (u *winUI) refreshTheme() {
 	if u.list != 0 {
 		_, _, _ = procInvalidateRect.Call(u.list, 0, 1)
 	}
-	u.invalidate(winRect{0, 0, u.width, u.height})
+	u.invalidateAll()
 }
 
+// applyTitleBar colors the title bar to match the field. Windows 11 takes any color.
+// Windows 10 refuses, and gets its plain dark or light bar.
 func (u *winUI) applyTitleBar() {
-	var dark uint32
-	if u.theme.dark {
-		dark = 1
+	if procDwmSetWindowAttribute.Find() != nil {
+		return
 	}
-	if procDwmSetWindowAttribute.Find() == nil {
-		_, _, _ = procDwmSetWindowAttribute.Call(u.hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
-		corner := uint32(2) // DWMWCP_ROUND on Windows 11; ignored on Windows 10
-		_, _, _ = procDwmSetWindowAttribute.Call(u.hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
+	set := func(attr uintptr, v uint32) bool {
+		r, _, _ := procDwmSetWindowAttribute.Call(u.hwnd, attr, uintptr(unsafe.Pointer(&v)), 4)
+		return int32(r) >= 0
 	}
+	t := u.theme
+	const windowsOwn = 0xFFFFFFFF
+	caption, text := uint32(colorRef(t.field)), uint32(colorRef(t.fieldInk))
+	if t.hc {
+		caption, text = windowsOwn, windowsOwn
+	}
+	dark := t.dark
+	if set(35, caption) && !t.hc {
+		dark = t.fieldDark() // picks light or dark window buttons
+	}
+	set(36, text)
+	var d uint32
+	if dark {
+		d = 1
+	}
+	set(20, d)
+	set(33, 2) // DWMWCP_ROUND
 }
 
 func (u *winUI) applyListTheme() {
@@ -884,8 +747,8 @@ func (u *winUI) applyListTheme() {
 		_, _, _ = procSetWindowTheme.Call(u.list, uintptr(unsafe.Pointer(wstr(name))), 0)
 	}
 	t := u.theme
-	send(u.list, lvmSetBkColor, 0, colorRef(t.surface))
-	send(u.list, lvmSetTextBkColor, 0, colorRef(t.surface))
+	send(u.list, lvmSetBkColor, 0, colorRef(t.bg))
+	send(u.list, lvmSetTextBkColor, 0, colorRef(t.bg))
 	send(u.list, lvmSetTextColor, 0, colorRef(t.ink))
 }
 
@@ -895,49 +758,12 @@ func send(h uintptr, msg uint32, w, l uintptr) uintptr {
 	return r
 }
 
-func (u *winUI) makeFont(face string, size, weight int32) uintptr {
-	h, _, _ := procCreateFontW.Call(uintptr(int64(-int64(u.S(size)))), 0, 0, 0, uintptr(weight), 0, 0, 0, 1, 0, 0, 5, 0,
-		uintptr(unsafe.Pointer(wstr(face))))
-	return h
-}
-
-// brandSize is the side of the app icon drawn in the header.
-func (u *winUI) brandSize() int32 { return u.S(24) }
-
-// loadBrandIcon (re)loads the header icon from the exe's own icon resource at the
-// current DPI, so it matches the taskbar and title bar icon. PrivateExtractIconsW
-// picks the best .ico frame for the exact size instead of stretching one.
-func (u *winUI) loadBrandIcon() {
-	if u.brandIcon != 0 {
-		_, _, _ = procDestroyIcon.Call(u.brandIcon)
-		u.brandIcon = 0
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	sz := uintptr(u.brandSize())
-	var h uintptr
-	_, _, _ = procPrivateExtractIconsW.Call(uintptr(unsafe.Pointer(wstr(exe))), 0, sz, sz,
-		uintptr(unsafe.Pointer(&h)), 0, 1, 0)
-	if h != 0 {
-		u.brandIcon = h
-	}
-}
-
 func (u *winUI) makeFonts() {
-	for _, f := range []uintptr{u.fHero, u.fH2, u.fBody, u.fBold, u.fSmall, u.fFig, u.fTitle} {
-		if f != 0 {
-			_, _, _ = procDeleteObject.Call(f)
-		}
+	if u.fBody != 0 {
+		_, _, _ = procDeleteObject.Call(u.fBody)
 	}
-	u.fHero = u.makeFont("Bahnschrift SemiBold", 36, 600)
-	u.fH2 = u.makeFont("Bahnschrift SemiBold", 20, 600)
-	u.fTitle = u.makeFont("Bahnschrift SemiBold", 18, 600)
-	u.fFig = u.makeFont("Bahnschrift SemiBold", 26, 600)
-	u.fBody = u.makeFont("Segoe UI", 15, 400)
-	u.fBold = u.makeFont("Segoe UI Semibold", 15, 600)
-	u.fSmall = u.makeFont("Segoe UI", 13, 400)
+	u.fBody, _, _ = procCreateFontW.Call(uintptr(int64(-int64(u.S(15)))), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
+		uintptr(unsafe.Pointer(wstr(body))))
 	for _, c := range u.controls {
 		send(c.hwnd, wmSetFont, u.fBody, 1)
 	}
@@ -953,7 +779,7 @@ func (u *winUI) makeFonts() {
 // setListRowHeight pads the list rows. A list view sizes its rows to fit its
 // small image list, so a blank one-pixel-wide list sets the row height.
 func (u *winUI) setListRowHeight() {
-	img, _, _ := procImageListCreate.Call(1, uintptr(u.S(34)), 0x20, 1, 0) // ILC_COLOR32
+	img, _, _ := procImageListCreate.Call(1, uintptr(u.S(rowH)), 0x20, 1, 0) // ILC_COLOR32
 	if img == 0 {
 		return
 	}
@@ -1015,45 +841,6 @@ func (u *winUI) listCustomDraw(lParam uintptr) uintptr {
 	return 0
 }
 
-func (u *winUI) drawListRow(dc uintptr, item int, rc winRect, selected, focus bool) {
-	t := u.theme
-	bg, ink, sub := t.surface, t.ink, t.muted
-	if item%2 == 1 && !t.hc {
-		bg = mix(t.surface, t.bg, 0.45)
-	}
-	u.fill(dc, rc, t.surface)
-	g := newGfx(dc)
-	defer g.close()
-	inset := winRect{rc.l + u.S(2), rc.t + u.S(2), rc.r - u.S(2), rc.b - u.S(2)}
-	switch {
-	case selected && t.hc:
-		bg, ink, sub = t.accent, t.accentInk, t.accentInk
-	case selected:
-		bg = mix(t.surface, t.accent, 0.16)
-	}
-	if bg != t.surface {
-		g.roundRect(argb(bg, 255), 0, inset.l, inset.t, inset.w(), inset.h(), u.S(6))
-	}
-	if focus {
-		g.roundRectStroke(0, argb(t.accent, 255), float32(max(1, u.S(2))), inset.l, inset.t, inset.w(), inset.h(), u.S(6))
-	}
-	if item < 0 || item >= len(u.rows) {
-		return
-	}
-	row := u.rows[item]
-	for col := 0; col < 3; col++ {
-		r := winRect{rc.l + u.colX[col] + u.S(10), rc.t, rc.l + u.colX[col+1] - u.S(6), rc.b}
-		font, color := u.fBody, ink
-		if col == 1 {
-			font = u.fBold
-		}
-		if col == 2 {
-			color = sub
-		}
-		u.text(dc, row[col], font, color, r, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
-	}
-}
-
 func (u *winUI) addButton(id, kind, view int, text string) *control {
 	h, _, _ := procCreateWindowExW.Call(0, uintptr(unsafe.Pointer(wstr("BUTTON"))), uintptr(unsafe.Pointer(wstr(text))),
 		wsChild|wsVisible|wsTabStop|bsOwnerDraw, 0, 0, 10, 10, u.hwnd, uintptr(id), u.instance, 0)
@@ -1074,37 +861,38 @@ func (u *winUI) addEdit(id int) {
 
 func (u *winUI) createControls() {
 	for i, name := range []string{"Live", "History", "Report", "Settings"} {
-		u.addButton(idNavBase+i, kindNav, -1, name).onCard = true
+		u.addButton(idNavBase+i, kindNav, -1, name).onField = true
 	}
-	u.addButton(idHist7, kindSeg, viewHistory, "7 days")
-	u.addButton(idHist30, kindSeg, viewHistory, "30 days").on = true
-	u.addButton(idHist90, kindSeg, viewHistory, "90 days")
-	u.addButton(idRep7, kindSeg, viewReport, "7 days").onCard = true
-	rep30 := u.addButton(idRep30, kindSeg, viewReport, "30 days")
-	rep30.on, rep30.onCard = true, true
-	u.addButton(idRep90, kindSeg, viewReport, "90 days").onCard = true
-	u.addButton(idRep365, kindSeg, viewReport, "1 year").onCard = true
-	u.addButton(idRepAll, kindCheck, viewReport, "Include all outages, not only provider-side ones").onCard = true
-	u.addButton(idSavePDF, kindPrimary, viewReport, "Save PDF report").onCard = true
-	u.addButton(idSaveCSV, kindSecondary, viewReport, "Save CSV").onCard = true
+	u.addButton(idHist7, kindSeg, viewHistory, "7 days").onField = true
+	h30 := u.addButton(idHist30, kindSeg, viewHistory, "30 days")
+	h30.on, h30.onField = true, true
+	u.addButton(idHist90, kindSeg, viewHistory, "90 days").onField = true
+	u.addButton(idRep7, kindSeg, viewReport, "7 days")
+	u.addButton(idRep30, kindSeg, viewReport, "30 days").on = true
+	u.addButton(idRep90, kindSeg, viewReport, "90 days")
+	u.addButton(idRep365, kindSeg, viewReport, "1 year")
+	u.addButton(idRepAll, kindCheck, viewReport, "Include all outages, not only provider-side ones")
+	u.addButton(idSavePDF, kindPrimary, viewReport, "Save PDF report")
+	u.addButton(idSaveCSV, kindQuiet, viewReport, "Save CSV")
 	if isPackaged() {
-		u.addButton(idStartupSettings, kindSecondary, viewSettings, "Manage startup in Windows Settings").onCard = true
+		u.addButton(idStartupSettings, kindQuiet, viewSettings, "Manage startup in Windows Settings")
 	} else {
-		u.addButton(idAuto, kindCheck, viewSettings, "Start DropTrace with Windows").onCard = true
+		u.addButton(idAuto, kindCheck, viewSettings, "Start DropTrace with Windows")
 	}
-	u.addButton(idNotify, kindCheck, viewSettings, "Notify me when an outage ends").onCard = true
-	u.addButton(idThemeSystem, kindSeg, viewSettings, "Match Windows").onCard = true
-	u.addButton(idThemeLight, kindSeg, viewSettings, "Light").onCard = true
-	u.addButton(idThemeDark, kindSeg, viewSettings, "Dark").onCard = true
-	u.addButton(idDelete, kindDanger, viewSettings, "Delete history").onCard = true
-	u.addButton(idExit, kindSecondary, viewSettings, "Exit DropTrace").onCard = true
-	u.addButton(idProStore, kindSecondary, viewSettings, "See DropTrace Pro").onCard = true
-	u.addButton(idRate, kindSecondary, viewSettings, "Rate && review").onCard = true
-	u.addButton(idFeedback, kindSecondary, viewSettings, "Send feedback").onCard = true
-	u.addButton(idMoreApps, kindSecondary, viewSettings, "More from Second Shift").onCard = true
+	u.addButton(idNotify, kindCheck, viewSettings, "Notify me when an outage ends")
+	u.addButton(idThemeSystem, kindTheme, viewSettings, "Match Windows")
+	u.addButton(idThemeLight, kindTheme, viewSettings, "Light")
+	u.addButton(idThemeDark, kindTheme, viewSettings, "Dark")
+	u.addButton(idThemeDim, kindTheme, viewSettings, "Dim")
+	u.addButton(idDelete, kindDanger, viewSettings, "Delete history")
+	u.addButton(idExit, kindQuiet, viewSettings, "Exit DropTrace")
+	u.addButton(idProStore, kindSecondary, viewSettings, "See DropTrace Pro")
+	u.addButton(idRate, kindQuiet, viewSettings, "Rate && review")
+	u.addButton(idFeedback, kindQuiet, viewSettings, "Send feedback")
+	u.addButton(idMoreApps, kindQuiet, viewSettings, "More from Second Shift")
 	if strings.HasPrefix(DonateURL, "https://") {
-		u.addButton(idDonateReport, kindSecondary, viewReport, "Support on Ko-fi").onCard = true
-		u.addButton(idDonateSettings, kindSecondary, viewSettings, "Support on Ko-fi").onCard = true
+		u.addButton(idDonateReport, kindQuiet, viewReport, "Support on Ko-fi")
+		u.addButton(idDonateSettings, kindQuiet, viewSettings, "Support on Ko-fi")
 	}
 	u.addEdit(idEditName)
 	u.addEdit(idEditProvider)
@@ -1130,6 +918,8 @@ func themeControlID(choice string) int {
 		return idThemeLight
 	case ThemeDark:
 		return idThemeDark
+	case ThemeDim:
+		return idThemeDim
 	default:
 		return idThemeSystem
 	}
@@ -1140,7 +930,7 @@ func (u *winUI) syncSettings() {
 		c.on = autostartEnabled()
 	}
 	u.controls[idNotify].on = u.store.NotifyEnabled()
-	u.selectOne([]int{idThemeSystem, idThemeLight, idThemeDark}, themeControlID(u.store.Theme()))
+	u.selectOne([]int{idThemeSystem, idThemeLight, idThemeDark, idThemeDim}, themeControlID(u.store.Theme()))
 }
 
 func (u *winUI) setView(v int) {
@@ -1168,328 +958,36 @@ func (u *winUI) setView(v int) {
 	} else {
 		_, _, _ = procShowWindow.Call(u.list, swHide)
 	}
+	if v == viewLive {
+		u.refreshToday()
+	}
 	u.layout()
+	if v == viewReport {
+		u.refreshPreview()
+	}
 	u.updateTimer()
-	u.invalidate(winRect{0, 0, u.width, u.height})
+	u.invalidateAll()
 }
 
+// move puts a control in its place. Windows would otherwise slide the old picture along
+// and leave pieces of it behind.
 func (u *winUI) move(id int, r winRect) {
-	if c := u.controls[id]; c != nil {
-		_, _, _ = procMoveWindow.Call(c.hwnd, uintptr(r.l), uintptr(r.t), uintptr(r.w()), uintptr(r.h()), 1)
-	}
-}
-
-func (u *winUI) layout() {
-	var c winRect
-	_, _, _ = procGetClientRect.Call(u.hwnd, uintptr(unsafe.Pointer(&c)))
-	u.width, u.height = c.r, c.b
-	if u.width <= 0 || u.height <= 0 {
+	c := u.controls[id]
+	if c == nil || c.at == r {
 		return
 	}
-	gap := u.S(12)
-	pad := u.S(12)
-	left, right := gap, u.width-gap
-
-	// Header: brand mark + name on the left, centered pill nav, pulse and status on the right.
-	u.rcHeader = winRect{0, 0, u.width, u.S(52)}
-	brand := winRect{0, 0, 1000, 100}
-	u.measure("DropTrace", u.fTitle, &brand, dtSingleLine|dtNoPrefix)
-	brandW := brand.w()
-	if u.brandIcon != 0 {
-		brandW += u.brandSize() + u.S(9)
-	}
-	u.rcBrand = winRect{left, 0, left + brandW, u.rcHeader.b}
-	navW := u.S(76)
-	// The strip's ends are half circles. Keep the first and last pill far enough in that
-	// their square corners stay inside the curve, or they poke past the strip's edge.
-	stripPad := u.S(8)
-	stripW := 4*navW + 2*stripPad
-	nx := (u.width - stripW) / 2
-	if nx < u.rcBrand.r+u.S(16) {
-		nx = u.rcBrand.r + u.S(16)
-	}
-	u.rcNavStrip = winRect{nx, u.S(8), nx + stripW, u.S(44)}
-	for i := 0; i < 4; i++ {
-		u.move(idNavBase+i, winRect{nx + stripPad + int32(i)*navW, u.S(12), nx + stripPad + int32(i+1)*navW, u.S(40)})
-	}
-	u.rcContent = winRect{0, u.rcHeader.b, u.width, u.height}
-	u.labels = u.labels[:0]
-
-	// Live view: one Status card (Hero + Path) and one Graph card.
-	inL, inR := left+pad, right-pad
-	heroL, heroR := u.heroTextCols(inL, inR)
-	hr := winRect{heroL, 0, heroR, 1000}
-	head := u.status.Headline
-	if head == "" {
-		head = "Running the first check."
-	}
-	u.measure(head, u.fHero, &hr, dtWordBreak|dtNoPrefix)
-	det := winRect{heroL, 0, heroR, 1000}
-	u.measure(u.status.Detail, u.fBody, &det, dtWordBreak|dtNoPrefix)
-	outageH := int32(0)
-	if u.status.Outage != nil {
-		outageH = u.S(24)
-	}
-	oldHeroH := u.S(14) + hr.h() + u.S(6) + det.h() + u.S(26) + u.S(10)
-	oldGraphH := (u.height - u.S(34)) - (u.rcHeader.b + oldHeroH + u.S(132))
-
-	padV := pad
-	interGap := gap
-	divGap := u.S(10)
-	pathH := u.S(114)
-	u.rcFoot = winRect{0, u.height - u.S(30), u.width, u.height}
-	heroTextH := hr.h() + u.S(6) + det.h() + outageH
-	calcGraphH := func() int32 {
-		statusH := padV + heroTextH + divGap + pathH + padV
-		return u.rcFoot.t - (u.rcHeader.b + interGap + statusH + interGap)
-	}
-	// If wrapped text makes the graph shorter than in 0.3.7, shrink padding first.
-	for calcGraphH() < oldGraphH && padV > u.S(4) {
-		padV--
-	}
-	for calcGraphH() < oldGraphH && interGap > u.S(6) {
-		interGap--
-	}
-	for calcGraphH() < oldGraphH && divGap > u.S(4) {
-		divGap--
-	}
-	statusT := u.rcHeader.b + interGap
-	statusH := padV + heroTextH + divGap + pathH + padV
-	u.rcStatus = winRect{left, statusT, right, statusT + statusH}
-	u.rcHero = winRect{inL, statusT + padV, inR, statusT + padV + heroTextH}
-	u.rcPath = winRect{inL, u.rcHero.b + divGap, inR, u.rcHero.b + divGap + pathH}
-	u.rcGraph = winRect{left, u.rcStatus.b + interGap, right, u.rcFoot.t}
-	u.livePadV = padV
-	u.heroHead, u.heroDetail, u.heroOutage = head, u.status.Detail, u.status.Outage != nil
-
-	lb := func(view int, text string, font uintptr, color *uint32, r winRect, flags uintptr) {
-		u.labels = append(u.labels, label{view, text, font, color, r, flags})
-	}
-
-	// History view: summary strip card + list card.
-	y := u.rcHeader.b + gap
-	segW, segGap := u.S(76), u.S(4)
-	sx := right - (3*segW + 2*segGap)
-	for i, id := range []int{idHist7, idHist30, idHist90} {
-		bx := sx + int32(i)*(segW+segGap)
-		u.move(id, winRect{bx, y, bx + segW, y + u.S(32)})
-	}
-	card1T := y + u.S(32) + gap
-	stripsH := u.kpiH() + u.S(10) + 7*u.S(22) + u.S(20)
-	u.rcStrips = winRect{inL, card1T + pad, inR, card1T + pad + stripsH}
-	u.rcHistCard = winRect{left, card1T, right, u.rcStrips.b + pad}
-	card2T := u.rcHistCard.b + gap
-	card2B := u.height - gap
-	if card2B-card2T < u.S(96) {
-		card2B = card2T + u.S(96)
-	}
-	u.rcListCard = winRect{left, card2T, right, card2B}
-	u.rcListHead = winRect{inL, u.rcListCard.t + u.S(8), inR, u.rcListCard.t + u.S(38)}
-	lt := u.rcListHead.b + u.S(2)
-	lh := u.rcListCard.b - u.S(8) - lt
-	if lh < u.S(48) {
-		lh = u.S(48)
-	}
-	listW := inR - inL
-	_, _, _ = procMoveWindow.Call(u.list, uintptr(inL), uintptr(lt), uintptr(listW), uintptr(lh), 1)
-	cw := listW - u.S(20) // room for the scroll bar
-	u.colX = [4]int32{0, cw * 42 / 100, cw * 56 / 100, cw}
-	send(u.list, lvmSetColumnWidth, 0, uintptr(u.colX[1]))
-	send(u.list, lvmSetColumnWidth, 1, uintptr(u.colX[2]-u.colX[1]))
-	send(u.list, lvmSetColumnWidth, 2, uintptr(u.colX[3]-u.colX[2]))
-
-	// Report view: card 1 (provider details, period, options) + card 2 (export).
-	y = u.rcHeader.b + gap
-	lb(viewReport, "Report for your provider", u.fH2, &u.theme.ink, winRect{left, y, right, y + u.S(30)}, dtSingleLine|dtVCenter)
-	y += u.S(32)
-	repSub := "Save a PDF of the outages where your router was working but the internet wasn't."
-	sr := winRect{left, 0, right, 1000}
-	u.measure(repSub, u.fBody, &sr, dtWordBreak|dtNoPrefix)
-	lb(viewReport, repSub, u.fBody, &u.theme.muted, winRect{left, y, right, y + sr.h()}, dtWordBreak)
-	y += sr.h() + gap
-
-	c1T := y
-	y = c1T + pad
-	fw := (inR - inL - 2*u.S(12)) / 3
-	if fw > u.S(240) {
-		fw = u.S(240)
-	}
-	for i, it := range []struct {
-		id   int
-		text string
-	}{{idEditName, "Your name"}, {idEditProvider, "Internet provider"}, {idEditAcct, "Account number (optional)"}} {
-		fx := inL + int32(i)*(fw+u.S(12))
-		lb(viewReport, it.text, u.fBold, &u.theme.ink, winRect{fx, y, fx + fw, y + u.S(22)}, dtSingleLine|dtVCenter|dtEndEllipsis)
-		box := winRect{fx, y + u.S(24), fx + fw, y + u.S(54)}
-		u.repEditBoxes[i] = box
-		_, _, _ = procMoveWindow.Call(u.edits[it.id], uintptr(box.l+u.S(7)), uintptr(box.t+u.S(4)), uintptr(box.w()-u.S(14)), uintptr(box.h()-u.S(8)), 1)
-	}
-	y += u.S(66)
-	lb(viewReport, "Period", u.fBold, &u.theme.ink, winRect{inL, y, inR, y + u.S(22)}, dtSingleLine|dtVCenter)
-	y += u.S(26)
-	segW = u.S(78)
-	for i, id := range []int{idRep7, idRep30, idRep90, idRep365} {
-		bx := inL + int32(i)*(segW+segGap)
-		u.move(id, winRect{bx, y, bx + segW, y + u.S(32)})
-	}
-	y += u.S(42)
-	u.move(idRepAll, winRect{inL, y, inR, y + u.S(28)})
-	y += u.S(28) + pad
-	u.rcRepCard1 = winRect{left, c1T, right, y}
-
-	c2T := u.rcRepCard1.b + gap
-	y = c2T + pad
-	lb(viewReport, "Export", u.fBold, &u.theme.ink, winRect{inL, y, inR, y + u.S(22)}, dtSingleLine|dtVCenter)
-	y += u.S(28)
-	u.move(idSavePDF, winRect{inL, y, inL + u.S(146), y + u.S(36)})
-	u.move(idSaveCSV, winRect{inL + u.S(156), y, inL + u.S(256), y + u.S(36)})
-	u.move(idDonateReport, winRect{inL + u.S(266), y, inL + u.S(416), y + u.S(36)})
-	y += u.S(44)
-	msgH := u.S(48)
-	if u.repMsg != "" {
-		mr := winRect{inL, 0, inR, 1000}
-		u.measure(u.repMsg, u.fBody, &mr, dtWordBreak|dtNoPrefix)
-		if mr.h() > msgH {
-			msgH = mr.h()
-		}
-	}
-	msgColor := &u.theme.muted
-	if u.repErr {
-		msgColor = &u.theme.down
-	}
-	lb(viewReport, u.repMsg, u.fBody, msgColor, winRect{inL, y, inR, y + msgH}, dtWordBreak|dtNoPrefix)
-	y += msgH + pad
-	u.rcRepCard2 = winRect{left, c2T, right, y}
-
-	// Settings view: two-column card grid (Preferences | Data & About) + full-width setMsg.
-	y = u.rcHeader.b + gap
-	lb(viewSettings, "Settings", u.fH2, &u.theme.ink, winRect{left, y, right, y + u.S(28)}, dtSingleLine|dtVCenter)
-	cardT := y + u.S(28) + u.S(10)
-	colW := (right - left - gap) / 2
-	c1L, c1R := left, left+colW
-	c2L, c2R := c1R+gap, right
-
-	lL, lR := c1L+pad, c1R-pad
-	ly := cardT + pad
-	lb(viewSettings, "Preferences", u.fBold, &u.theme.ink, winRect{lL, ly, lR, ly + u.S(22)}, dtSingleLine|dtVCenter)
-	ly += u.S(28)
-	if isPackaged() {
-		btnW := min(u.S(290), lR-lL)
-		u.move(idStartupSettings, winRect{lL, ly, lL + btnW, ly + u.S(34)})
-		ly += u.S(38)
-		sd := "Turn on DropTrace in Windows' Startup apps so it doesn't miss outages after a restart."
-		sdr := winRect{lL, 0, lR, 1000}
-		u.measure(sd, u.fSmall, &sdr, dtWordBreak|dtNoPrefix)
-		lb(viewSettings, sd, u.fSmall, &u.theme.muted, winRect{lL, ly, lR, ly + sdr.h()}, dtWordBreak)
-		ly += sdr.h() + u.S(10)
-	} else {
-		u.move(idAuto, winRect{lL, ly, lR, ly + u.S(28)})
-		ly += u.S(28)
-		sd := "DropTrace starts quietly in the tray when you sign in, so it doesn't miss outages after a restart."
-		sdr := winRect{lL + u.toggleInset(), 0, lR, 1000}
-		u.measure(sd, u.fSmall, &sdr, dtWordBreak|dtNoPrefix)
-		lb(viewSettings, sd, u.fSmall, &u.theme.muted, winRect{lL + u.toggleInset(), ly, lR, ly + sdr.h()}, dtWordBreak)
-		ly += sdr.h() + u.S(10)
-	}
-	u.move(idNotify, winRect{lL, ly, lR, ly + u.S(28)})
-	ly += u.S(28)
-	nd := "Shows how long the outage lasted and its likely cause."
-	ndr := winRect{lL + u.toggleInset(), 0, lR, 1000}
-	u.measure(nd, u.fSmall, &ndr, dtWordBreak|dtNoPrefix)
-	lb(viewSettings, nd, u.fSmall, &u.theme.muted, winRect{lL + u.toggleInset(), ly, lR, ly + ndr.h()}, dtWordBreak)
-	ly += ndr.h() + u.S(12)
-	lb(viewSettings, "Appearance", u.fBold, &u.theme.ink, winRect{lL, ly, lR, ly + u.S(22)}, dtSingleLine|dtVCenter)
-	ly += u.S(26)
-	availSeg := lR - lL - 2*segGap
-	wSys := availSeg * 42 / 100
-	wOther := (availSeg - wSys) / 2
-	u.move(idThemeSystem, winRect{lL, ly, lL + wSys, ly + u.S(32)})
-	u.move(idThemeLight, winRect{lL + wSys + segGap, ly, lL + wSys + segGap + wOther, ly + u.S(32)})
-	u.move(idThemeDark, winRect{lL + wSys + 2*segGap + wOther, ly, lR, ly + u.S(32)})
-	ly += u.S(42)
-	privTxt := "Closing this window keeps DropTrace logging in the tray. Choose Exit DropTrace to stop it.\n\nYour history stays on this PC. DropTrace checks your router, 1.1.1.1, 8.8.8.8 and 9.9.9.9, and looks up three website names, but sends none of your data anywhere."
-	pr := winRect{lL, 0, lR, 1000}
-	u.measure(privTxt, u.fSmall, &pr, dtWordBreak|dtNoPrefix)
-	lb(viewSettings, privTxt, u.fSmall, &u.theme.muted, winRect{lL, ly, lR, ly + pr.h()}, dtWordBreak|dtNoPrefix)
-	ly += pr.h() + pad
-
-	rL, rR := c2L+pad, c2R-pad
-	ry := cardT + pad
-	lb(viewSettings, "Data & About", u.fBold, &u.theme.ink, winRect{rL, ry, rR, ry + u.S(22)}, dtSingleLine|dtVCenter)
-	ry += u.S(28)
-	delW := min(u.S(250), rR-rL)
-	u.move(idDelete, winRect{rL, ry, rL + delW, ry + u.S(34)})
-	ry += u.S(40)
-	exitW := min(u.S(126), rR-rL)
-	u.move(idExit, winRect{rL, ry, rL + exitW, ry + u.S(34)})
-	if u.controls[idDonateSettings] != nil {
-		donW := min(u.S(146), rR-(rL+exitW+u.S(8)))
-		u.move(idDonateSettings, winRect{rL + exitW + u.S(8), ry, rL + exitW + u.S(8) + donW, ry + u.S(34)})
-	}
-	ry += u.S(42)
-	proTxt := "Need more detail? DropTrace Pro adds packet loss and jitter tracking, problem patterns, and Wi-Fi and route tools."
-	proR := winRect{rL, 0, rR, 1000}
-	u.measure(proTxt, u.fSmall, &proR, dtWordBreak|dtNoPrefix)
-	lb(viewSettings, proTxt, u.fSmall, &u.theme.muted, winRect{rL, ry, rR, ry + proR.h()}, dtWordBreak|dtNoPrefix)
-	ry += proR.h() + u.S(8)
-	proW := min(u.S(146), rR-rL)
-	moreW := min(u.S(190), rR-rL)
-	u.move(idProStore, winRect{rL, ry, rL + proW, ry + u.S(32)})
-	ry += u.S(38)
-	u.move(idMoreApps, winRect{rL, ry, rL + moreW, ry + u.S(32)})
-	ry += u.S(38)
-	rateW := min(u.S(146), rR-rL)
-	fbW := min(u.S(126), rR-(rL+rateW+u.S(8)))
-	u.move(idRate, winRect{rL, ry, rL + rateW, ry + u.S(32)})
-	u.move(idFeedback, winRect{rL + rateW + u.S(8), ry, rL + rateW + u.S(8) + fbW, ry + u.S(32)})
-	ry += u.S(40)
-	aboutTxt := "Questions or problems? Email support@secondshift.software.\n\n" + historyLine() + "Version " + Version
-	abR := winRect{rL, 0, rR, 1000}
-	u.measure(aboutTxt, u.fSmall, &abR, dtWordBreak|dtNoPrefix)
-	lb(viewSettings, aboutTxt, u.fSmall, &u.theme.muted, winRect{rL, ry, rR, ry + abR.h()}, dtWordBreak|dtNoPrefix)
-	ry += abR.h() + pad
-
-	cardB := max(ly, ry)
-	u.rcSetCard1 = winRect{c1L, cardT, c1R, cardB}
-	u.rcSetCard2 = winRect{c2L, cardT, c2R, cardB}
-	if u.setMsg != "" {
-		msgColor := &u.theme.down
-		if u.setInfo {
-			msgColor = &u.theme.ink
-		}
-		lb(viewSettings, u.setMsg, u.fBody, msgColor, winRect{left, cardB + u.S(8), right, u.height - u.S(6)}, dtWordBreak|dtNoPrefix)
-	}
-}
-
-// Geometry shared by layout and painting.
-func (u *winUI) kpiH() int32        { return u.S(64) } // History KPI tiles
-func (u *winUI) toggleW() int32     { return u.S(38) } // pill switch track
-func (u *winUI) toggleInset() int32 { return u.S(2) + u.toggleW() + u.S(10) }
-func (u *winUI) heroBadge() int32   { return u.S(40) }
-
-// heroTextCols returns the hero text column: a status badge sits to the left
-// and the live response time to the right.
-func (u *winUI) heroTextCols(inL, inR int32) (int32, int32) {
-	l, r := inL+u.heroBadge()+u.S(14), inR-u.S(112)
-	if r-l < u.S(200) {
-		r = inR
-	}
-	return l, r
-}
-
-func (u *winUI) measure(s string, font uintptr, r *winRect, flags uintptr) {
-	if u.memDC == 0 {
-		u.ensureBuffer()
-	}
-	if u.memDC == 0 {
-		return
-	}
-	old, _, _ := procSelectObject.Call(u.memDC, font)
-	_, _, _ = procDrawTextW.Call(u.memDC, uintptr(unsafe.Pointer(wstr(s))), ^uintptr(0), uintptr(unsafe.Pointer(r)), flags|dtCalcRect)
-	_, _, _ = procSelectObject.Call(u.memDC, old)
+	c.at = r
+	_, _, _ = procSetWindowPos.Call(c.hwnd, 0, uintptr(r.l), uintptr(r.t), uintptr(r.w()), uintptr(r.h()), 0x4|0x10|0x100) // no z-order, activation or copied bits
+	_, _, _ = procInvalidateRect.Call(c.hwnd, 0, 0)
 }
 
 // ---- Data ----
+
+// refreshToday reads the outages for the strip on the live screen.
+func (u *winUI) refreshToday() {
+	now := time.Now()
+	u.todayOut, u.todayAt = u.store.Outages(midnight(now, 0)), now
+}
 
 func (u *winUI) refreshHistory() {
 	now := time.Now()
@@ -1498,9 +996,10 @@ func (u *winUI) refreshHistory() {
 	u.weekOut = u.store.Outages(now.AddDate(0, 0, -7))
 	u.coverage = u.store.DayCoverage(now.AddDate(0, 0, -7))
 	send(u.list, lvmDeleteAllItems, 0, 0)
-	u.rows = u.rows[:0]
+	u.rows, u.longest = u.rows[:0], 0
 	for i, o := range u.outages {
 		length := "Still down"
+		u.longest = max(u.longest, o.Duration(now))
 		if o.End != nil {
 			length = formatDuration(o.Duration(now))
 		}
@@ -1524,6 +1023,7 @@ func (u *winUI) refreshHistory() {
 		show = swShow
 	}
 	_, _, _ = procShowWindow.Call(u.list, show)
+	u.fieldStale = true
 }
 
 func (u *winUI) takeUpdate() {
@@ -1544,14 +1044,20 @@ func (u *winUI) takeUpdate() {
 	if !had {
 		return
 	}
-	if u.status.Headline != u.heroHead || u.status.Detail != u.heroDetail || (u.status.Outage != nil) != u.heroOutage {
-		u.layout()
-		u.invalidate(u.rcContent)
+	lines := u.measuring().hopLines(u.status.Hops, u.w)
+	if u.status.Headline != u.heroHead || lines != u.heroLines {
+		u.heroHead, u.heroLines = u.status.Headline, lines
+		if u.view == viewLive {
+			u.layout()
+		}
 	}
 	state := u.status.State
 	tip := "DropTrace: " + u.status.Headline
 	if len(tip) > 120 {
 		tip = tip[:120]
+	}
+	if state != u.trayState {
+		u.refreshTheme() // the field, the title bar and the buttons on it change color
 	}
 	if state != u.trayState || tip != u.trayTip {
 		u.trayState, u.trayTip = state, tip
@@ -1567,22 +1073,25 @@ func (u *winUI) takeUpdate() {
 	key := fmt.Sprintf("%s/%d", state, id)
 	if key != u.lastKey {
 		u.lastKey = key
+		u.refreshToday()
 		if u.view == viewHistory {
 			u.refreshHistory()
-			u.invalidate(u.rcContent)
+			u.invalidateAll()
 		}
 	}
 	if u.WindowVisible() {
 		if u.view == viewLive {
-			u.invalidate(u.rcStatus)
-			u.invalidate(u.rcGraph)
-			u.invalidate(u.rcFoot)
+			if now := time.Now(); now.YearDay() != u.todayAt.YearDay() {
+				u.refreshToday()
+			}
+			u.invalidateAll()
 			if u.motion {
 				u.animUntil.Store(time.Now().Add(time.Duration(animSeconds * float64(time.Second))).UnixNano())
 				u.runAnimation()
 			}
 		}
-		u.invalidate(u.rcHeader)
+		u.fieldStale = u.fieldStale || u.lastCheck.IsZero()
+		u.invalidateBox(u.pulseBox())
 	}
 }
 
@@ -1602,9 +1111,9 @@ func (u *winUI) updateTimer() {
 
 func (u *winUI) onTick() {
 	u.tick++
-	u.invalidate(u.rcGraph) // the graph scrolls about 10 times a second
+	u.invalidateBox(u.graphBox()) // the graph scrolls about 10 times a second
 	if u.tick%10 == 0 && u.status.Outage != nil {
-		u.invalidate(u.rcStatus)
+		u.invalidateField()
 	}
 }
 
@@ -1639,156 +1148,6 @@ func (u *winUI) runAnimation() {
 }
 
 // ---- Drawing helpers ----
-
-func (u *winUI) fill(dc uintptr, r winRect, c uint32) {
-	b, _, _ := procCreateSolidBrush.Call(colorRef(c))
-	_, _, _ = procFillRect.Call(dc, uintptr(unsafe.Pointer(&r)), b)
-	_, _, _ = procDeleteObject.Call(b)
-}
-
-func (u *winUI) text(dc uintptr, s string, font uintptr, color uint32, r winRect, flags uintptr) {
-	old, _, _ := procSelectObject.Call(dc, font)
-	_, _, _ = procSetTextColor.Call(dc, colorRef(color))
-	_, _, _ = procSetBkMode.Call(dc, 1)
-	_, _, _ = procDrawTextW.Call(dc, uintptr(unsafe.Pointer(wstr(s))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|dtNoPrefix)
-	_, _, _ = procSelectObject.Call(dc, old)
-}
-
-type gfx uintptr
-
-func newGfx(dc uintptr) gfx {
-	var g uintptr
-	_, _, _ = procGdipCreateFromHDC.Call(dc, uintptr(unsafe.Pointer(&g)))
-	_, _, _ = procGdipSetSmoothing.Call(g, 4)
-	return gfx(g)
-}
-func (g gfx) close() { _, _, _ = procGdipDeleteGraphics.Call(uintptr(g)) }
-
-func (g gfx) circle(c uintptr, cx, cy, r int32) {
-	var b uintptr
-	_, _, _ = procGdipCreateSolidFill.Call(c, uintptr(unsafe.Pointer(&b)))
-	_, _, _ = procGdipFillEllipseI.Call(uintptr(g), b, uintptr(cx-r), uintptr(cy-r), uintptr(2*r), uintptr(2*r))
-	_, _, _ = procGdipDeleteBrush.Call(b)
-}
-
-func (g gfx) rect(c uintptr, x, y, w, h int32) {
-	var b uintptr
-	_, _, _ = procGdipCreateSolidFill.Call(c, uintptr(unsafe.Pointer(&b)))
-	_, _, _ = procGdipFillRectangleI.Call(uintptr(g), b, uintptr(x), uintptr(y), uintptr(w), uintptr(h))
-	_, _, _ = procGdipDeleteBrush.Call(b)
-}
-
-func (g gfx) pen(c uintptr, w float32, dash bool) uintptr {
-	var p uintptr
-	_, _, _ = procGdipCreatePen1.Call(c, uintptr(math.Float32bits(w)), 2, uintptr(unsafe.Pointer(&p)))
-	if dash {
-		_, _, _ = procGdipSetPenDashStyle.Call(p, 1)
-	}
-	return p
-}
-
-func (g gfx) ring(c uintptr, w float32, cx, cy, r int32) {
-	p := g.pen(c, w, false)
-	_, _, _ = procGdipDrawEllipseI.Call(uintptr(g), p, uintptr(cx-r), uintptr(cy-r), uintptr(2*r), uintptr(2*r))
-	_, _, _ = procGdipDeletePen.Call(p)
-}
-
-func (g gfx) line(c uintptr, w float32, dash bool, x1, y1, x2, y2 int32) {
-	p := g.pen(c, w, dash)
-	_, _, _ = procGdipDrawLineI.Call(uintptr(g), p, uintptr(x1), uintptr(y1), uintptr(x2), uintptr(y2))
-	_, _, _ = procGdipDeletePen.Call(p)
-}
-
-func (g gfx) poly(c uintptr, w float32, pts []point) {
-	if len(pts) < 2 {
-		return
-	}
-	p := g.pen(c, w, false)
-	_, _, _ = procGdipDrawLinesI.Call(uintptr(g), p, uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)))
-	_, _, _ = procGdipDeletePen.Call(p)
-}
-
-// fillPoly fills a closed polygon.
-func (g gfx) fillPoly(c uintptr, pts []point) {
-	if len(pts) < 3 {
-		return
-	}
-	var path uintptr
-	_, _, _ = procGdipCreatePath.Call(0, uintptr(unsafe.Pointer(&path)))
-	if path == 0 {
-		return
-	}
-	defer procGdipDeletePath.Call(path)
-	_, _, _ = procGdipAddPathLine2I.Call(path, uintptr(unsafe.Pointer(&pts[0])), uintptr(len(pts)))
-	_, _, _ = procGdipClosePathFigure.Call(path)
-	var b uintptr
-	_, _, _ = procGdipCreateSolidFill.Call(c, uintptr(unsafe.Pointer(&b)))
-	_, _, _ = procGdipFillPath.Call(uintptr(g), b, path)
-	_, _, _ = procGdipDeleteBrush.Call(b)
-}
-
-func (g gfx) roundRectStroke(fill, border uintptr, borderW float32, x, y, w, h, r int32) {
-	if w < 1 || h < 1 {
-		return
-	}
-	if r < 1 {
-		if fill != 0 {
-			g.rect(fill, x, y, w, h)
-		}
-		if border != 0 && w > 1 && h > 1 {
-			p := g.pen(border, borderW, false)
-			_, _, _ = procGdipDrawRectangleI.Call(uintptr(g), p, uintptr(x), uintptr(y), uintptr(w-1), uintptr(h-1))
-			_, _, _ = procGdipDeletePen.Call(p)
-		}
-		return
-	}
-	rw, rh := w, h
-	if border != 0 {
-		rw, rh = w-1, h-1
-	}
-	if rw < 1 || rh < 1 {
-		return
-	}
-	if 2*r > rw {
-		r = rw / 2
-	}
-	if 2*r > rh {
-		r = rh / 2
-	}
-	d := 2 * r
-	if d < 2 {
-		if fill != 0 {
-			g.rect(fill, x, y, w, h)
-		}
-		return
-	}
-	var path uintptr
-	_, _, _ = procGdipCreatePath.Call(0, uintptr(unsafe.Pointer(&path)))
-	if path == 0 {
-		return
-	}
-	defer procGdipDeletePath.Call(path)
-	_, _, _ = procGdipAddPathArcI.Call(path, uintptr(x), uintptr(y), uintptr(d), uintptr(d), uintptr(math.Float32bits(180)), uintptr(math.Float32bits(90)))
-	_, _, _ = procGdipAddPathArcI.Call(path, uintptr(x+rw-d), uintptr(y), uintptr(d), uintptr(d), uintptr(math.Float32bits(270)), uintptr(math.Float32bits(90)))
-	_, _, _ = procGdipAddPathArcI.Call(path, uintptr(x+rw-d), uintptr(y+rh-d), uintptr(d), uintptr(d), uintptr(math.Float32bits(0)), uintptr(math.Float32bits(90)))
-	_, _, _ = procGdipAddPathArcI.Call(path, uintptr(x), uintptr(y+rh-d), uintptr(d), uintptr(d), uintptr(math.Float32bits(90)), uintptr(math.Float32bits(90)))
-	_, _, _ = procGdipClosePathFigure.Call(path)
-	if fill != 0 {
-		var b uintptr
-		_, _, _ = procGdipCreateSolidFill.Call(fill, uintptr(unsafe.Pointer(&b)))
-		_, _, _ = procGdipFillPath.Call(uintptr(g), b, path)
-		_, _, _ = procGdipDeleteBrush.Call(b)
-	}
-	if border != 0 {
-		p := g.pen(border, borderW, false)
-		_, _, _ = procGdipDrawPath.Call(uintptr(g), p, path)
-		_, _, _ = procGdipDeletePen.Call(p)
-	}
-}
-
-func (g gfx) roundRect(fill, border uintptr, x, y, w, h, r int32) {
-	g.roundRectStroke(fill, border, 1, x, y, w, h, r)
-}
 
 func (u *winUI) ensureBuffer() {
 	if u.hwnd == 0 {
@@ -1825,904 +1184,6 @@ var (
 	procReleaseDC = user32.NewProc("ReleaseDC")
 )
 
-// ---- Painting ----
-
-func (u *winUI) drawCard(dc uintptr, r winRect) { u.drawCardFill(dc, r, u.theme.surface) }
-
-// drawCardFill draws a raised card: a layered soft shadow, then the card with a
-// hairline edge. High contrast gets a plain 1px window-text outline instead.
-func (u *winUI) drawCardFill(dc uintptr, r winRect, fill uint32) {
-	if r.w() < 1 || r.h() < 1 {
-		return
-	}
-	g := newGfx(dc)
-	defer g.close()
-	t := u.theme
-	rad := u.S(10)
-	if t.hc {
-		g.roundRect(argb(fill, 255), argb(t.ink, 255), r.l, r.t, r.w(), r.h(), rad)
-		return
-	}
-	// Widest and faintest first; each layer sits lower than the card so light falls from above.
-	for _, s := range []struct{ spread, drop, alpha int32 }{{3, 3, 8}, {2, 2, 14}, {0, 1, 22}} {
-		e, d := u.S(s.spread), u.S(s.drop)
-		g.roundRect(argb(t.shadow, uint32(s.alpha)), 0, r.l-e, r.t-e+d, r.w()+2*e, r.h()+2*e, rad+e)
-	}
-	g.roundRect(argb(fill, 255), argb(t.line, 255), r.l, r.t, r.w(), r.h(), rad)
-}
-
-func (u *winUI) paint() {
-	var ps paintStruct
-	hdc, _, _ := procBeginPaint.Call(u.hwnd, uintptr(unsafe.Pointer(&ps)))
-	u.ensureBuffer()
-	d := ps.rc
-	dc := u.memDC
-	if u.rcHeader.overlaps(d) {
-		u.paintHeader(dc)
-	}
-	switch u.view {
-	case viewLive:
-		if bgR, ok := intersectRect(u.rcContent, d); ok {
-			u.fill(dc, bgR, u.theme.bg)
-		}
-		if u.rcStatus.overlaps(d) {
-			u.paintStatus(dc)
-		}
-		if u.rcGraph.overlaps(d) {
-			u.paintGraph(dc)
-		}
-		if u.rcFoot.overlaps(d) {
-			u.paintFoot(dc)
-		}
-	case viewHistory:
-		if u.rcContent.overlaps(d) {
-			u.fill(dc, u.rcContent, u.theme.bg)
-			u.paintHistory(dc)
-		}
-	default:
-		if u.rcContent.overlaps(d) {
-			u.fill(dc, u.rcContent, u.theme.bg)
-			switch u.view {
-			case viewReport:
-				u.drawCard(dc, u.rcRepCard1)
-				u.drawCard(dc, u.rcRepCard2)
-				g := newGfx(dc)
-				t := u.theme
-				for _, box := range u.repEditBoxes {
-					edge := t.tone(t.ink, t.line, 0.15) // a touch firmer than the card hairline
-					g.roundRect(argb(t.input, 255), argb(edge, 255), box.l, box.t, box.w(), box.h(), u.S(6))
-				}
-				g.close()
-			case viewSettings:
-				u.drawCard(dc, u.rcSetCard1)
-				u.drawCard(dc, u.rcSetCard2)
-			}
-			for _, l := range u.labels {
-				if l.view == u.view && l.text != "" {
-					u.text(dc, l.text, l.font, *l.color, l.r, l.flags)
-				}
-			}
-		}
-	}
-	_, _, _ = procBitBlt.Call(hdc, uintptr(d.l), uintptr(d.t), uintptr(d.w()), uintptr(d.h()), dc, uintptr(d.l), uintptr(d.t), 0x00CC0020)
-	_, _, _ = procEndPaint.Call(u.hwnd, uintptr(unsafe.Pointer(&ps)))
-}
-
-func (u *winUI) stateColor() uint32 {
-	switch u.status.State {
-	case "online":
-		return u.theme.up
-	case "outage":
-		return u.theme.down
-	}
-	return u.theme.warn
-}
-
-func (u *winUI) paintHeader(dc uintptr) {
-	t := u.theme
-	left := u.S(12)
-	u.fill(dc, u.rcHeader, t.bg)
-
-	// Brand: the app's own icon (same resource as the taskbar/title bar), then the name.
-	// Drawn with plain GDI before GDI+ takes the DC.
-	titleX := u.rcBrand.l
-	if u.brandIcon != 0 {
-		sz := u.brandSize()
-		mx, my := u.rcBrand.l, (u.rcHeader.b-sz)/2
-		_, _, _ = procDrawIconEx.Call(dc, uintptr(mx), uintptr(my), u.brandIcon, uintptr(sz), uintptr(sz), 0, 0, 3 /*DI_NORMAL*/)
-		titleX = mx + sz + u.S(9)
-	}
-
-	g := newGfx(dc)
-	defer g.close()
-	u.text(dc, "DropTrace", u.fTitle, t.ink, winRect{titleX, 0, u.rcBrand.r + u.S(4), u.rcHeader.b}, dtSingleLine|dtVCenter)
-
-	ns := u.rcNavStrip
-	edge := argb(t.line, 255)
-	if t.hc {
-		edge = argb(t.ink, 255)
-	}
-	g.roundRect(argb(t.surface, 255), edge, ns.l, ns.t, ns.w(), ns.h(), ns.h()/2)
-
-	// A pulse fires on every finished check, so you can see that it's running.
-	right := u.width - left
-	txt := "Waiting for the first check"
-	if !u.lastCheck.IsZero() {
-		txt = "Checking every second"
-		if !u.WindowVisible() {
-			txt = "Checking in the tray"
-		}
-		if showFPS {
-			txt = fmt.Sprintf("%d frames/s in 2s window", u.fps)
-		}
-	}
-	tw := winRect{0, 0, 1000, 100}
-	u.measure(txt, u.fSmall, &tw, dtSingleLine|dtNoPrefix)
-	if right-tw.w()-u.S(22) < ns.r+u.S(12) {
-		return // too narrow; the nav wins
-	}
-	u.text(dc, txt, u.fSmall, t.muted, winRect{right - tw.w() - u.S(2), 0, right, u.rcHeader.b}, dtRight|dtSingleLine|dtVCenter)
-	cx, cy := right-tw.w()-u.S(14), u.rcHeader.b/2
-	since := time.Since(u.lastCheck).Seconds()
-	col := u.stateColor()
-	g.circle(argb(col, 255), cx, cy, u.S(5))
-	if u.motion && since >= 0 && since < 0.7 && !u.lastCheck.IsZero() {
-		p := since / 0.7
-		g.ring(argb(col, uint32(200*(1-p))), float32(u.S(2)), cx, cy, u.S(5)+int32(p*float64(u.S(9))))
-	}
-}
-
-func (u *winUI) paintStatus(dc uintptr) {
-	t := u.theme
-	tint := t.stateTint(u.status.State)
-	u.drawCardFill(dc, u.rcStatus, tint)
-	left, right := u.heroTextCols(u.rcHero.l, u.rcHero.r)
-	y := u.rcHero.t
-	u.paintHeroBadge(dc, tint)
-	if right < u.rcHero.r {
-		u.paintHeroFigure(dc, right+u.S(12), u.rcHero.r)
-	}
-	head := u.heroHead
-	hr := winRect{left, y, right, u.rcHero.b}
-	calc := hr
-	u.measure(head, u.fHero, &calc, dtWordBreak|dtNoPrefix)
-	u.text(dc, head, u.fHero, t.ink, hr, dtWordBreak)
-	y = calc.b + u.S(6)
-	dr := winRect{left, y, right, u.rcHero.b}
-	calc = dr
-	u.measure(u.status.Detail, u.fBody, &calc, dtWordBreak|dtNoPrefix)
-	u.text(dc, u.status.Detail, u.fBody, t.muted, dr, dtWordBreak)
-	y = calc.b + u.S(4)
-	if o := u.status.Outage; o != nil {
-		s := fmt.Sprintf("Down for %s, since %s", formatDuration(time.Since(o.Start)), o.Start.Local().Format("3:04:05 PM"))
-		u.text(dc, s, u.fBold, t.ink, winRect{left, y, right, y + u.S(22)}, dtSingleLine)
-	}
-	divY := (u.rcHero.b + u.rcPath.t) / 2
-	divCol := t.line
-	if !t.hc {
-		divCol = mix(tint, t.ink, 0.12)
-	}
-	u.fill(dc, winRect{u.rcHero.l, divY, u.rcHero.r, divY + 1}, divCol)
-	u.paintPath(dc)
-}
-
-// paintHeroBadge draws the round state glyph left of the headline.
-func (u *winUI) paintHeroBadge(dc uintptr, tint uint32) {
-	t := u.theme
-	col := u.stateColor()
-	d := u.heroBadge()
-	cx, cy := u.rcHero.l+d/2, u.rcHero.t+u.S(24)
-	g := newGfx(dc)
-	defer g.close()
-	if !t.hc {
-		g.circle(argb(col, 46), cx, cy, d/2+u.S(5))
-	}
-	g.circle(argb(col, 255), cx, cy, d/2)
-	mark := argb(tint, 255)
-	w := float32(max(1, u.S(3)))
-	s := u.S(7)
-	switch u.status.State {
-	case "online":
-		g.poly(mark, w, []point{{cx - s, cy}, {cx - u.S(2), cy + s - u.S(2)}, {cx + s + u.S(1), cy - s + u.S(2)}})
-	case "outage":
-		g.line(mark, w, false, cx-s+u.S(1), cy-s+u.S(1), cx+s-u.S(1), cy+s-u.S(1))
-		g.line(mark, w, false, cx-s+u.S(1), cy+s-u.S(1), cx+s-u.S(1), cy-s+u.S(1))
-	case "starting":
-		for i := int32(-1); i <= 1; i++ {
-			g.circle(mark, cx+i*u.S(7), cy, u.S(2))
-		}
-	default: // checking: a check failed or the connection is coming back
-		g.line(mark, w, false, cx, cy-s, cx, cy+u.S(2))
-		g.circle(mark, cx, cy+s-u.S(1), u.S(2))
-	}
-}
-
-// latest returns the newest response time and whether the newest check got a reply.
-func (u *winUI) latest() (ms int, ok bool) {
-	ms, ok = -1, true
-	for _, p := range u.points {
-		if p.Ms >= 0 || !p.OK {
-			ms, ok = p.Ms, p.OK
-		}
-	}
-	return ms, ok
-}
-
-// paintHeroFigure shows the live response time at the right of the hero.
-func (u *winUI) paintHeroFigure(dc uintptr, l, r int32) {
-	t := u.theme
-	ms, ok := u.latest()
-	fig, col := "--", t.muted
-	switch {
-	case !ok:
-		fig, col = "No reply", t.down
-	case ms >= 0 && ms < 1:
-		fig, col = "<1 ms", t.ink
-	case ms >= 0:
-		fig, col = fmt.Sprintf("%d ms", ms), t.ink
-	}
-	y := u.rcHero.t + u.S(4)
-	u.text(dc, fig, u.fFig, col, winRect{l, y, r, y + u.S(36)}, dtRight|dtSingleLine|dtVCenter|dtEndEllipsis)
-	u.text(dc, "response time", u.fSmall, t.muted, winRect{l, y + u.S(36), r, y + u.S(56)}, dtRight|dtSingleLine|dtEndEllipsis)
-}
-
-const (
-	animSeconds = 0.9  // how long frames are drawn after each check
-	dotTravel   = 0.7  // how long the dot takes to move along the path
-	rippleTime  = 0.35 // how long a stop's ring lasts
-)
-
-// dotProgress eases the dot in and out, which reads as smoother than a constant speed.
-func dotProgress(t float64) float64 { return (1 - math.Cos(math.Pi*t)) / 2 }
-
-// dotTimeAt returns when the dot reaches a fraction of its trip.
-func dotTimeAt(frac float64) float64 { return math.Acos(1-2*frac) / math.Pi }
-
-func (u *winUI) pathX(i int) int32 {
-	span := u.rcPath.w() / 4
-	return u.rcPath.l + u.S(16) + int32(i)*span
-}
-
-func (u *winUI) hopColor(state string) uint32 {
-	switch state {
-	case "up":
-		return u.theme.up
-	case "down":
-		return u.theme.down
-	}
-	return u.theme.unk
-}
-
-// drawPathLayer draws the parts that only change when a check result changes.
-func (u *winUI) drawPathLayer() {
-	if u.width < 1 || u.rcPath.b < 1 {
-		return
-	}
-	cardBg := u.theme.stateTint(u.status.State) // must match the hero card behind it
-	var key strings.Builder
-	fmt.Fprintf(&key, "%d %d %d %x %x %x %x %x %v|", u.width, u.height, u.dpi,
-		cardBg, u.theme.ink, u.theme.up, u.theme.down, u.theme.line, u.theme.hc)
-	for _, h := range u.status.Hops {
-		key.WriteString(h.State + h.Detail + "|")
-	}
-	fmt.Fprintf(&key, "%d %d %d %d", u.rcPath.l, u.rcPath.t, u.rcPath.r, u.rcPath.b)
-	if key.String() == u.pathKey && u.pathDC != 0 {
-		return
-	}
-	u.pathKey = key.String()
-	if u.pathDC != 0 {
-		_, _, _ = procSelectObject.Call(u.pathDC, u.pathOld)
-		_, _, _ = procDeleteObject.Call(u.pathBmp)
-		_, _, _ = procDeleteDC.Call(u.pathDC)
-	}
-	screen, _, _ := procGetDC.Call(u.hwnd)
-	u.pathDC, _, _ = procCreateCompatibleDC.Call(screen)
-	u.pathBmp, _, _ = procCreateCompatibleBitmap.Call(screen, uintptr(u.width), uintptr(u.rcPath.b))
-	u.pathOld, _, _ = procSelectObject.Call(u.pathDC, u.pathBmp)
-	_, _, _ = procReleaseDC.Call(u.hwnd, screen)
-
-	dc := u.pathDC
-	u.fill(dc, u.rcPath, cardBg)
-	hops := u.status.Hops
-	if len(hops) != 4 {
-		return
-	}
-	span := u.rcPath.w() / 4
-	cy := u.rcPath.t + u.S(24)
-	r := u.S(15)
-	g := newGfx(dc)
-	defer g.close()
-	t := u.theme
-	for i := 0; i < 3; i++ {
-		a, b := hops[i], hops[i+1]
-		switch {
-		case b.State == "up" && a.State == "up":
-			g.line(argb(t.up, 255), float32(u.S(4)), false, u.pathX(i), cy, u.pathX(i+1), cy)
-		case a.State == "down" || b.State == "down":
-			g.line(argb(t.down, 255), float32(u.S(3)), true, u.pathX(i), cy, u.pathX(i+1), cy)
-		default:
-			idle := t.line
-			if !t.hc {
-				idle = mix(cardBg, t.ink, 0.18)
-			}
-			g.line(argb(idle, 255), float32(u.S(4)), false, u.pathX(i), cy, u.pathX(i+1), cy)
-		}
-	}
-	for i, h := range hops {
-		x := u.pathX(i)
-		c := u.hopColor(h.State)
-		g.circle(argb(cardBg, 255), x, cy, r)
-		if h.State == "down" {
-			g.circle(argb(c, 255), x, cy, r)
-		} else {
-			g.ring(argb(c, 255), float32(u.S(4)), x, cy, r-u.S(2))
-		}
-		mark := argb(c, 255)
-		s := u.S(5)
-		switch h.State {
-		case "up":
-			g.line(mark, float32(u.S(2)), false, x-s, cy, x-u.S(1), cy+s-u.S(1))
-			g.line(mark, float32(u.S(2)), false, x-u.S(1), cy+s-u.S(1), x+s+u.S(1), cy-s+u.S(1))
-		case "down":
-			cross := argb(cardBg, 255)
-			g.line(cross, float32(u.S(2)), false, x-s, cy-s, x+s, cy+s)
-			g.line(cross, float32(u.S(2)), false, x-s, cy+s, x+s, cy-s)
-		default:
-			u.text(dc, "?", u.fBold, c, winRect{x - r, cy - r, x + r, cy + r}, dtCenter|dtVCenter|dtSingleLine)
-		}
-		tx := u.rcPath.l + int32(i)*span
-		tr := winRect{tx, cy + u.S(21), tx + span - u.S(10), cy + u.S(43)}
-		u.text(dc, h.Name, u.fBold, t.ink, tr, dtSingleLine|dtEndEllipsis)
-		dr := winRect{tx, tr.b, tx + span - u.S(10), u.rcPath.b}
-		u.text(dc, h.Detail, u.fSmall, t.muted, dr, dtWordBreak)
-	}
-}
-
-func (u *winUI) paintPath(dc uintptr) {
-	u.drawPathLayer()
-	r0 := u.rcPath
-	_, _, _ = procBitBlt.Call(dc, uintptr(r0.l), uintptr(r0.t), uintptr(r0.w()), uintptr(r0.h()), u.pathDC, uintptr(r0.l), uintptr(r0.t), 0x00CC0020)
-	hops := u.status.Hops
-	if len(hops) != 4 || !u.motion || u.lastCheck.IsZero() {
-		return
-	}
-	since := time.Since(u.lastCheck).Seconds()
-	if since < 0 || since >= animSeconds {
-		return
-	}
-
-	// How far the latest check got along the path.
-	reach := 0
-	for i := 1; i < 4; i++ {
-		if hops[i].State == "down" {
-			reach = i
-			break
-		}
-		if hops[i].State == "up" || (i == 1 && hops[2].State == "up") {
-			reach = i
-		}
-	}
-	t := u.theme
-	cy := u.rcPath.t + u.S(24)
-	start, end := u.pathX(0), u.pathX(reach)
-	g := newGfx(dc)
-	defer g.close()
-
-	for i := 0; i <= reach; i++ {
-		arrive := 0.0
-		if end > start {
-			arrive = dotTravel * dotTimeAt(float64(u.pathX(i)-start)/float64(end-start))
-		}
-		age := since - arrive
-		if age >= 0 && age < rippleTime {
-			q := age / rippleTime
-			g.ring(argb(u.hopColor(hops[i].State), uint32(170*(1-q))), float32(u.S(2)), u.pathX(i), cy, u.S(15)+int32(q*float64(u.S(10))))
-		}
-	}
-	if since >= dotTravel || end <= start {
-		return
-	}
-	at := func(s float64) int32 {
-		if s < 0 {
-			s = 0
-		}
-		return start + int32(float64(end-start)*dotProgress(s/dotTravel))
-	}
-	// A short fading trail keeps the fast middle of the trip from looking like jumps.
-	for i := 4; i >= 1; i-- {
-		g.circle(argb(t.accent, uint32(110-i*22)), at(since-float64(i)*0.012), cy, u.S(6)-int32(i)*u.S(6)/8)
-	}
-	g.circle(argb(t.accent, 255), at(since), cy, u.S(6))
-}
-
-func (u *winUI) paintGraph(dc uintptr) {
-	t := u.theme
-	u.drawCard(dc, u.rcGraph)
-	padH := u.S(12)
-	padV := u.livePadV
-	if padV < u.S(6) {
-		padV = u.S(6)
-	}
-	left, right := u.rcGraph.l+padH, u.rcGraph.r-padH
-	top := u.rcGraph.t + padV
-	u.text(dc, "Internet response time, last 2 minutes", u.fBold, t.ink, winRect{left, top, right - u.S(150), top + u.S(24)}, dtSingleLine|dtVCenter|dtEndEllipsis)
-
-	now := time.Now()
-	const window = 120.0
-	gut := u.S(60)
-	pl, pr := left+gut, right
-	pt, pb := top+u.S(28), u.rcGraph.b-padV-u.S(20)
-	if pb-pt < u.S(20) || pr-pl < u.S(50) {
-		return
-	}
-	xOf := func(tm time.Time) int32 {
-		return pr - int32(now.Sub(tm).Seconds()/window*float64(pr-pl))
-	}
-	lastMs, lastOK := u.latest()
-	scale := GraphScale(u.points, now)
-	yOf := func(ms int) int32 { return pb - int32(float64(ms)/float64(scale)*float64(pb-pt)) }
-
-	g := newGfx(dc)
-	defer g.close()
-
-	// Live readout in a pill badge.
-	now2, pillInk := "Waiting for checks", t.muted
-	if !lastOK {
-		now2, pillInk = "No response", t.down
-	} else if lastMs >= 0 {
-		now2, pillInk = msText(lastMs)+" now", t.accent
-	}
-	pw := winRect{0, 0, 1000, 100}
-	u.measure(now2, u.fBold, &pw, dtSingleLine|dtNoPrefix)
-	pill := winRect{right - pw.w() - u.S(24), top, right, top + u.S(24)}
-	if t.hc {
-		g.roundRect(argb(t.surface, 255), argb(t.ink, 255), pill.l, pill.t, pill.w(), pill.h(), pill.h()/2)
-		pillInk = t.ink
-	} else {
-		g.roundRect(argb(t.tone(pillInk, t.surface, 0.12), 255), 0, pill.l, pill.t, pill.w(), pill.h(), pill.h()/2)
-	}
-	u.text(dc, now2, u.fBold, pillInk, pill, dtCenter|dtVCenter|dtSingleLine)
-
-	for i, ms := range []int{0, scale / 2, scale} {
-		y := yOf(ms)
-		col := argb(t.line, 255)
-		if !t.hc && i > 0 {
-			col = argb(t.line, 150) // the baseline stays solid; the rest are soft guides
-		}
-		g.line(col, 1, i > 0 && !t.hc, pl, y, pr, y)
-		u.text(dc, fmt.Sprintf("%d ms", ms), u.fSmall, t.muted, winRect{left, y - u.S(10), pl - u.S(8), y + u.S(10)}, dtRight|dtSingleLine|dtVCenter)
-	}
-	u.text(dc, "2 min ago", u.fSmall, t.muted, winRect{pl, pb + u.S(3), pl + u.S(120), pb + u.S(21)}, dtSingleLine)
-	u.text(dc, "1 min ago", u.fSmall, t.muted, winRect{(pl+pr)/2 - u.S(60), pb + u.S(3), (pl+pr)/2 + u.S(60), pb + u.S(21)}, dtSingleLine|dtCenter)
-	u.text(dc, "Now", u.fSmall, t.muted, winRect{pr - u.S(60), pb + u.S(3), pr, pb + u.S(21)}, dtRight|dtSingleLine)
-
-	var seg []point
-	var head *point
-	var prev time.Time
-	flush := func() {
-		if len(seg) >= 2 && !t.hc {
-			// Close the line down to the baseline and fill it softly.
-			area := append(seg[:len(seg):len(seg)], point{seg[len(seg)-1].x, pb}, point{seg[0].x, pb})
-			g.fillPoly(argb(t.accent, 40), area)
-		}
-		g.poly(argb(t.accent, 255), float32(u.S(2)), seg)
-		seg = seg[:0]
-	}
-	for i, p := range u.points {
-		x := xOf(p.T)
-		if x < pl {
-			prev = p.T
-			continue
-		}
-		if !p.OK {
-			next := now
-			if i+1 < len(u.points) {
-				next = u.points[i+1].T
-			}
-			nx := xOf(next)
-			if nx > pr {
-				nx = pr
-			}
-			w := nx - x
-			if w < u.S(2) {
-				w = u.S(2)
-			}
-			g.rect(argb(t.down, 70), x, pt, w, pb-pt)
-			g.rect(argb(t.down, 255), x, pt, w, u.S(3))
-			flush()
-			prev = p.T
-			continue
-		}
-		if p.Ms < 0 {
-			continue
-		}
-		if !prev.IsZero() && p.T.Sub(prev) > 12*time.Second {
-			flush()
-		}
-		ms := p.Ms
-		if ms > scale {
-			ms = scale
-		}
-		pnt := point{x, yOf(ms)}
-		seg = append(seg, pnt)
-		head = &pnt
-		prev = p.T
-	}
-	flush()
-	if head != nil && lastOK {
-		g.circle(argb(t.accent, 255), head.x, head.y, u.S(4))
-	}
-	if len(u.points) == 0 {
-		u.text(dc, "The first checks will appear here.", u.fBody, t.muted, winRect{pl, pt, pr, pb}, dtCenter|dtVCenter|dtSingleLine)
-	}
-
-	// Hover shows the exact value at that moment.
-	if u.mouseIn && u.mouse.x >= pl && u.mouse.x <= pr && u.mouse.y >= pt && u.mouse.y <= pb {
-		bestD := int32(1 << 30)
-		var best *CheckPoint
-		for i := range u.points {
-			d := xOf(u.points[i].T) - u.mouse.x
-			if d < 0 {
-				d = -d
-			}
-			if d < bestD {
-				bestD, best = d, &u.points[i]
-			}
-		}
-		if best != nil && bestD < u.S(24) {
-			bx := xOf(best.T)
-			g.line(argb(t.ink, 120), 1, false, bx, pt, bx, pb)
-			val := "No response"
-			if best.OK {
-				val = "Reachable"
-				if best.Ms >= 0 {
-					val = msText(best.Ms)
-				}
-			}
-			u.tip(dc, best.T.Format("3:04:05 PM")+": "+val, bx, pt+u.S(6))
-		}
-	}
-}
-
-// tip draws a small label that stays inside the window.
-func (u *winUI) tip(dc uintptr, s string, x, y int32) {
-	r := winRect{0, 0, u.S(340), 200}
-	u.measure(s, u.fSmall, &r, dtWordBreak|dtNoPrefix)
-	w, h := r.w()+u.S(16), r.h()+u.S(10)
-	l := x + u.S(8)
-	if l+w > u.width-u.S(8) {
-		l = x - w - u.S(8)
-	}
-	if l < u.S(8) {
-		l = u.S(8)
-	}
-	box := winRect{l, y, l + w, y + h}
-	t := u.theme
-	g := newGfx(dc)
-	g.roundRect(argb(t.ink, 255), argb(t.line, 255), box.l, box.t, box.w(), box.h(), u.S(6))
-	g.close()
-	box.l += u.S(8)
-	box.t += u.S(5)
-	u.text(dc, s, u.fSmall, t.bg, box, dtWordBreak)
-}
-
-func (u *winUI) paintHistory(dc uintptr) {
-	t := u.theme
-	gap := u.S(12)
-	pad := u.S(12)
-	y := u.rcHeader.b + gap
-	titleR := u.width - gap - (3*u.S(76) + 2*u.S(4)) - gap
-	u.text(dc, "History", u.fH2, t.ink, winRect{gap, y, titleR, y + u.S(32)}, dtSingleLine|dtVCenter)
-
-	u.drawCard(dc, u.rcHistCard)
-	u.drawCard(dc, u.rcListCard)
-
-	s := u.stats
-	up := "Not enough data"
-	if s.UptimePercent != nil {
-		up = fmt.Sprintf("%.2f%%", *s.UptimePercent)
-	}
-	longest := "None"
-	if s.Count > 0 {
-		longest = formatDuration(time.Duration(s.LongestSeconds) * time.Second)
-	}
-	word := "outages"
-	if s.Count == 1 {
-		word = "outage"
-	}
-	figs := [][2]string{{itoa(s.Count), word}, {formatDuration(time.Duration(s.DowntimeSeconds) * time.Second), "total downtime"},
-		{longest, "longest outage"}, {up, "available while monitored"}, {formatDuration(time.Duration(s.MonitoredSeconds) * time.Second), "monitored"}}
-	inL, inR := u.rcStrips.l, u.rcStrips.r
-	fy := u.rcStrips.t
-	g := newGfx(dc)
-	defer g.close()
-
-	// KPI tiles.
-	tileGap := u.S(8)
-	fw := (inR - inL - 4*tileGap) / 5
-	tileBg := t.tone(t.ink, t.surface, 0.04)
-	for i, f := range figs {
-		x := inL + int32(i)*(fw+tileGap)
-		var edge uintptr
-		if t.hc {
-			edge = argb(t.ink, 255)
-		}
-		g.roundRect(argb(tileBg, 255), edge, x, fy, fw, u.kpiH(), u.S(8))
-		tx := winRect{x + u.S(10), fy + u.S(6), x + fw - u.S(8), fy + u.S(36)}
-		u.text(dc, f[0], u.fFig, t.ink, tx, dtSingleLine|dtVCenter|dtEndEllipsis)
-		u.text(dc, f[1], u.fSmall, t.muted, winRect{tx.l, fy + u.S(36), tx.r, fy + u.kpiH() - u.S(4)}, dtSingleLine|dtEndEllipsis)
-	}
-
-	// One row per day, with outages marked by time of day.
-	u.marks = u.marks[:0]
-	now := time.Now()
-	labelW := u.S(96)
-	tl, tr := inL+labelW, inR
-	ty := fy + u.kpiH() + u.S(10)
-	for i := 0; i < 7; i++ {
-		d := time.Date(now.Year(), now.Month(), now.Day()-i, 0, 0, 0, 0, now.Location())
-		next := d.AddDate(0, 0, 1)
-		length := next.Sub(d).Seconds()
-		ry := ty + int32(i)*u.S(22)
-		u.text(dc, d.Format("Mon, Jan 2"), u.fSmall, t.muted, winRect{inL, ry, tl - u.S(6), ry + u.S(20)}, dtSingleLine|dtVCenter)
-		bar := winRect{tl, ry + u.S(5), tr, ry + u.S(17)}
-		rad := bar.h() / 2
-		has := u.coverage[d.Format("2006-01-02")] > 0
-		for _, o := range u.weekOut {
-			end := now
-			if o.End != nil {
-				end = *o.End
-			}
-			if end.After(d) && o.Start.Before(next) {
-				has = true
-			}
-		}
-		// Unmonitored time gets a faint track; monitored time a solid one.
-		if t.hc {
-			g.roundRect(0, argb(t.muted, 255), bar.l, bar.t, bar.w(), bar.h(), rad)
-		} else {
-			g.roundRect(argb(mix(t.surface, t.track, 0.45), 255), 0, bar.l, bar.t, bar.w(), bar.h(), rad)
-		}
-		if has {
-			fillR := bar
-			if i == 0 {
-				fillR.r = tl + int32(now.Sub(d).Seconds()/length*float64(tr-tl))
-			}
-			var edge uintptr
-			if t.hc && t.track == t.surface {
-				edge = argb(t.line, 255)
-			}
-			g.roundRect(argb(t.track, 255), edge, fillR.l, fillR.t, fillR.w(), fillR.h(), rad)
-		}
-		for _, o := range u.weekOut {
-			end := now
-			if o.End != nil {
-				end = *o.End
-			}
-			if !end.After(d) || !o.Start.Before(next) {
-				continue
-			}
-			a, b := o.Start, end
-			if a.Before(d) {
-				a = d
-			}
-			if b.After(next) {
-				b = next
-			}
-			x1 := tl + int32(a.Sub(d).Seconds()/length*float64(tr-tl))
-			x2 := tl + int32(b.Sub(d).Seconds()/length*float64(tr-tl))
-			if x2-x1 < u.S(3) {
-				x2 = x1 + u.S(3)
-			}
-			if x2 > tr {
-				x1, x2 = max(tl, tr-(x2-x1)), tr
-			}
-			mr := winRect{x1, bar.t, x2, bar.b}
-			g.roundRect(argb(t.down, 255), 0, mr.l, mr.t, mr.w(), mr.h(), min(rad, mr.w()/2))
-			hit := mr
-			hit.l -= u.S(3)
-			hit.r += u.S(3)
-			u.marks = append(u.marks, markRect{hit, fmt.Sprintf("%s. Down %s. %s.", o.Start.Local().Format("Mon, Jan 2, 3:04 PM"), formatDuration(o.Duration(now)), CauseInfoFor(o.Cause).Label)})
-		}
-	}
-	ay := ty + 7*u.S(22)
-	for i, name := range []string{"12 AM", "6 AM", "12 PM", "6 PM", "12 AM"} {
-		x := tl + int32(i)*(tr-tl)/4
-		flags := uintptr(dtCenter)
-		r := winRect{x - u.S(40), ay, x + u.S(40), ay + u.S(20)}
-		if i == 0 {
-			r.l, flags = x, dtLeft
-		}
-		if i == 4 {
-			r.r, flags = x, dtRight
-		}
-		u.text(dc, name, u.fSmall, t.muted, r, flags|dtSingleLine)
-	}
-	if len(u.outages) == 0 {
-		u.text(dc, "No outages logged in this period. DropTrace adds them here when your connection drops.", u.fBody, t.muted,
-			winRect{u.rcListCard.l + pad, u.rcListCard.t + pad, u.rcListCard.r - pad, u.rcListCard.b - pad}, dtWordBreak)
-	} else {
-		// Our own header row, aligned with the columns drawListRow uses.
-		h := u.rcListHead
-		for col, title := range listTitles {
-			r := winRect{h.l + u.colX[col] + u.S(10), h.t, h.l + u.colX[col+1] - u.S(6), h.b}
-			u.text(dc, title, u.fBold, t.muted, r, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
-		}
-		u.fill(dc, winRect{h.l, h.b - 1, h.r, h.b}, t.line)
-	}
-	if u.mouseIn {
-		for _, mk := range u.marks {
-			if mk.r.has(u.mouse.x, u.mouse.y) {
-				u.tip(dc, mk.text, u.mouse.x, mk.r.t-u.S(30))
-				break
-			}
-		}
-	}
-}
-
-func (u *winUI) paintFoot(dc uintptr) {
-	u.fill(dc, u.rcFoot, u.theme.bg)
-	m := u.S(12)
-	u.text(dc, "Checks run every second while this window is open and every 3 seconds in the tray.", u.fSmall, u.theme.muted,
-		winRect{m, u.rcFoot.t, u.width - m, u.rcFoot.b}, dtSingleLine|dtVCenter|dtEndEllipsis)
-}
-
-func (u *winUI) controlParentBg(c *control) uint32 {
-	if c.onCard {
-		return u.theme.surface
-	}
-	return u.theme.bg
-}
-
-func (u *winUI) drawButton(di *drawItemStruct) {
-	c := u.byHwnd[di.hwndItem]
-	if c == nil {
-		return
-	}
-	t := u.theme
-	dc := di.hDC
-	r := di.rc
-	pressed := di.itemState&odsSelected != 0
-	focus := di.itemState&odsFocus != 0 && di.itemState&odsNoFocusRect == 0 // keyboard use only
-	parentBg := u.controlParentBg(c)
-	u.fill(dc, r, parentBg)
-	g := newGfx(dc)
-	defer g.close()
-	font := u.fBody
-	hcEdge := t.hc && t.track == t.surface // high contrast themes where fills can't show state
-	rad := u.S(8)
-	switch c.kind {
-	case kindNav:
-		rad = r.h() / 2
-		col := t.muted
-		var pillFill, pillEdge uintptr
-		switch {
-		case c.on:
-			pillFill, col, font = argb(t.accent, 255), t.accentInk, u.fBold
-		case pressed && hcEdge:
-			pillEdge, col = argb(t.ink, 255), t.ink
-		case pressed:
-			pillFill, col = argb(t.tone(t.ink, parentBg, 0.14), 255), t.ink
-		case c.hover && hcEdge:
-			pillEdge, col = argb(t.accent, 255), t.ink
-		case c.hover:
-			pillFill, col = argb(t.tone(t.ink, parentBg, 0.07), 255), t.ink
-		}
-		if pillFill != 0 || pillEdge != 0 {
-			g.roundRect(pillFill, pillEdge, r.l, r.t, r.w(), r.h(), rad)
-		}
-		u.text(dc, c.text, font, col, r, dtCenter|dtVCenter|dtSingleLine)
-	case kindSeg:
-		// Tonal chips: no outline outside high contrast, the chosen one in the accent.
-		bg, ink, edge := t.tone(t.ink, parentBg, 0.06), t.ink, t.tone(t.ink, parentBg, 0.06)
-		if t.hc {
-			edge = t.line
-		}
-		switch {
-		case c.on && pressed:
-			bg, ink, edge, font = t.ink, parentBg, t.ink, u.fBold
-		case c.on:
-			bg, ink, edge, font = t.accent, t.accentInk, t.accent, u.fBold
-		case pressed:
-			bg = t.tone(t.ink, parentBg, 0.16)
-			if t.hc {
-				edge = t.muted
-			} else {
-				edge = bg
-			}
-		case c.hover && hcEdge:
-			edge = t.accent
-		case c.hover:
-			bg = t.tone(t.ink, parentBg, 0.11)
-			edge = bg
-		}
-		g.roundRect(argb(bg, 255), argb(edge, 255), r.l, r.t, r.w(), r.h(), rad)
-		u.text(dc, c.text, font, ink, r, dtCenter|dtVCenter|dtSingleLine|dtEndEllipsis)
-	case kindPrimary, kindSecondary, kindDanger:
-		// Primary is solid accent; secondary and danger are tonal fills of their ink color.
-		base := t.accent
-		if c.kind == kindDanger {
-			base = t.down
-		}
-		bg, ink, edge := t.tone(base, parentBg, 0.07), base, t.tone(base, parentBg, 0.07)
-		if t.hc {
-			edge = base
-		}
-		if c.kind == kindPrimary {
-			bg, ink, edge = t.accent, t.accentInk, t.accent
-			if c.hover && !pressed && !t.hc {
-				bg = mix(t.accent, t.ink, 0.12)
-				edge = bg
-			}
-		} else if pressed {
-			bg = t.tone(base, parentBg, 0.14)
-			if !t.hc {
-				edge = bg
-			} else {
-				bg = t.line
-			}
-		} else if c.hover {
-			if hcEdge {
-				edge = t.accent
-			} else {
-				bg = t.tone(base, parentBg, 0.10)
-				if !t.hc {
-					edge = bg
-				}
-			}
-		}
-		if pressed && c.kind == kindPrimary {
-			bg, ink, edge = t.ink, parentBg, t.ink
-		}
-		g.roundRect(argb(bg, 255), argb(edge, 255), r.l, r.t, r.w(), r.h(), rad)
-		u.text(dc, c.text, u.fBold, ink, r, dtCenter|dtVCenter|dtSingleLine|dtEndEllipsis)
-	case kindCheck:
-		// Pill switch: same hit area as before, label after the switch.
-		rad = r.h() / 2
-		tw, th := u.toggleW(), u.S(20)
-		bx := winRect{r.l + u.S(2), r.t + (r.h()-th)/2, r.l + u.S(2) + tw, r.t + (r.h()-th)/2 + th}
-		knobR := u.S(6)
-		var trackFill, trackEdge, knob uint32
-		if c.on {
-			trackFill, trackEdge, knob = t.accent, t.accent, t.accentInk
-			if c.hover && !t.hc {
-				trackFill = mix(t.accent, t.ink, 0.12)
-				trackEdge = trackFill
-			}
-		} else {
-			trackFill, trackEdge, knob = parentBg, t.muted, t.muted
-			if c.hover || pressed {
-				trackEdge, knob = t.ink, t.ink
-				if !t.hc {
-					trackFill = t.tone(t.ink, parentBg, 0.06)
-				}
-			}
-		}
-		if pressed {
-			knobR = u.S(7)
-		}
-		g.roundRectStroke(argb(trackFill, 255), argb(trackEdge, 255), float32(max(1, u.S(1))), bx.l, bx.t, bx.w(), bx.h(), bx.h()/2)
-		kx := bx.l + bx.h()/2
-		if c.on {
-			kx = bx.r - bx.h()/2
-		}
-		g.circle(argb(knob, 255), kx, bx.t+bx.h()/2, knobR)
-		tr := r
-		tr.l = r.l + u.toggleInset()
-		u.text(dc, c.text, u.fBody, t.ink, tr, dtLeft|dtVCenter|dtSingleLine|dtEndEllipsis)
-	}
-	if focus {
-		fc := t.accent
-		if c.kind == kindPrimary || ((c.kind == kindSeg || c.kind == kindNav) && c.on) {
-			fc = t.ink
-		}
-		if c.kind == kindCheck {
-			rad = u.S(6)
-		}
-		g.roundRectStroke(0, argb(fc, 255), float32(max(1, u.S(2))), r.l+1, r.t+1, r.w()-2, r.h()-2, rad)
-	}
-}
-
 // ---- Actions ----
 
 func (u *winUI) selectOne(ids []int, chosen int) {
@@ -2742,13 +1203,20 @@ func (u *winUI) setCheck(id int, on bool) {
 func (u *winUI) showSettingsMsg(s string) {
 	u.setMsg, u.setInfo = s, false
 	u.layout()
-	u.invalidate(u.rcContent)
+	u.invalidateAll()
+}
+
+// showSettingsInfo says that something worked.
+func (u *winUI) showSettingsInfo(s string) {
+	u.setMsg, u.setInfo = s, true
+	u.layout()
+	u.invalidateAll()
 }
 
 func (u *winUI) showReportMsg(s string, isErr bool) {
 	u.repMsg, u.repErr = s, isErr
 	u.layout()
-	u.invalidate(u.rcContent)
+	u.invalidateAll()
 }
 
 func (u *winUI) editText(id int) string {
@@ -2820,22 +1288,23 @@ func (u *winUI) onCommand(id int) {
 		u.histDays = d
 		u.selectOne([]int{idHist7, idHist30, idHist90}, id)
 		u.refreshHistory()
-		u.invalidate(u.rcContent)
+		u.invalidateAll()
 		return
 	}
 	days = map[int]int{idRep7: 7, idRep30: 30, idRep90: 90, idRep365: 365}
 	if d, ok := days[id]; ok {
 		u.repDays = d
 		u.selectOne([]int{idRep7, idRep30, idRep90, idRep365}, id)
+		u.refreshPreview()
 		return
 	}
-	themes := map[int]string{idThemeSystem: ThemeSystem, idThemeLight: ThemeLight, idThemeDark: ThemeDark}
+	themes := map[int]string{idThemeSystem: ThemeSystem, idThemeLight: ThemeLight, idThemeDark: ThemeDark, idThemeDim: ThemeDim}
 	if choice, ok := themes[id]; ok {
 		if err := u.store.SetTheme(choice); err != nil {
 			u.showSettingsMsg("DropTrace couldn't save that setting. " + err.Error())
 			return
 		}
-		u.selectOne([]int{idThemeSystem, idThemeLight, idThemeDark}, id)
+		u.selectOne([]int{idThemeSystem, idThemeLight, idThemeDark, idThemeDim}, id)
 		u.showSettingsMsg("")
 		u.refreshTheme()
 		return
@@ -2844,6 +1313,7 @@ func (u *winUI) onCommand(id int) {
 	case idRepAll:
 		u.repAll = !u.repAll
 		u.setCheck(id, u.repAll)
+		u.refreshPreview()
 	case idSavePDF:
 		u.savePDF()
 	case idSaveCSV:
@@ -2882,6 +1352,7 @@ func (u *winUI) onCommand(id int) {
 			u.armed = true
 			c.text = "Click again to delete all history"
 			_, _, _ = procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(wstr(c.text))))
+			u.layout() // the longer words need a wider button
 			_, _, _ = procInvalidateRect.Call(c.hwnd, 0, 0)
 			_, _, _ = procSetTimer.Call(u.hwnd, timerDelete, 5000, 0)
 			return
@@ -2891,7 +1362,7 @@ func (u *winUI) onCommand(id int) {
 			u.showSettingsMsg("DropTrace couldn't delete the history. " + err.Error())
 			return
 		}
-		u.showSettingsMsg("History deleted.")
+		u.showSettingsInfo("History deleted.")
 	case idExit:
 		_, _, _ = procDestroyWindow.Call(u.hwnd)
 	}
@@ -2903,6 +1374,8 @@ func (u *winUI) disarmDelete() {
 	c := u.controls[idDelete]
 	c.text = "Delete history"
 	_, _, _ = procSetWindowTextW.Call(c.hwnd, uintptr(unsafe.Pointer(wstr(c.text))))
+	u.layout()
+	u.invalidateAll()
 	_, _, _ = procInvalidateRect.Call(c.hwnd, 0, 0)
 }
 
@@ -2924,7 +1397,7 @@ func (u *winUI) showApp() {
 	if u.status.Outage == nil && u.store.MonitoredDays() >= reviewAfterDays {
 		u.askForReviewOnce()
 	}
-	u.invalidate(winRect{0, 0, u.width, u.height})
+	u.invalidateAll()
 }
 
 // ---- Tray ----
@@ -3052,13 +1525,13 @@ func windowProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 				}
 			}
 			u.layout()
-			u.invalidate(winRect{0, 0, u.width, u.height})
+			u.invalidateAll()
 		}
 		u.updateTimer()
 		return 0
 	case wmGetMinMaxInfo:
 		info := (*[10]int32)(ptr(lParam))
-		info[6], info[7] = u.S(720), u.S(600)
+		info[6], info[7] = u.S(720), u.S(640)
 		return 0
 	case wmTimer:
 		switch wParam {
@@ -3078,16 +1551,26 @@ func windowProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			return u.listCustomDraw(lParam)
 		}
 	case wmCommand:
-		if (wParam>>16)&0xFFFF == 0 {
-			u.onCommand(int(wParam & 0xFFFF))
+		id := int(wParam & 0xFFFF)
+		switch (wParam >> 16) & 0xFFFF {
+		case 0:
+			u.onCommand(id)
+		case 0x0300: // EN_CHANGE
+			if u.edits[id] != 0 && u.view == viewReport {
+				u.refreshPreview()
+			}
+		case 0x0100, 0x0200: // the outline shows which box you're typing in
+			if b, ok := u.inputs[id]; ok {
+				u.invalidateBox(b)
+			}
 		}
 		return 0
 	case wmCtlColorEdit:
 		_, _, _ = procSetTextColor.Call(wParam, colorRef(u.theme.ink))
-		_, _, _ = procSetBkColor.Call(wParam, colorRef(u.theme.input))
+		_, _, _ = procSetBkColor.Call(wParam, colorRef(u.theme.surface))
 		return u.inputBrush
 	case wmMouseMove:
-		u.mouse = point{int32(int16(lParam & 0xFFFF)), int32(int16((lParam >> 16) & 0xFFFF))}
+		u.mouse = pt{float64(int16(lParam)) / u.scale(), float64(int16(lParam>>16)) / u.scale()}
 		u.mouseIn = true
 		if !u.tracking {
 			u.tracking = true
@@ -3096,17 +1579,17 @@ func windowProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 			_, _, _ = procTrackMouseEvent.Call(uintptr(unsafe.Pointer(&tm)))
 		}
 		if u.view == viewLive {
-			u.invalidate(u.rcGraph)
+			u.invalidateBox(u.graphBox())
 		} else if u.view == viewHistory {
-			u.invalidate(u.rcStrips)
+			u.invalidateBox(layoutBox{0, 110, u.w, u.fieldH - 110})
 		}
 		return 0
 	case wmMouseLeave:
 		u.mouseIn, u.tracking = false, false
 		if u.view == viewLive {
-			u.invalidate(u.rcGraph)
+			u.invalidateBox(u.graphBox())
 		} else if u.view == viewHistory {
-			u.invalidate(u.rcStrips)
+			u.invalidateBox(layoutBox{0, 110, u.w, u.fieldH - 110})
 		}
 		return 0
 	case wmDpiChanged:
@@ -3114,9 +1597,8 @@ func windowProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		r := (*winRect)(ptr(lParam))
 		_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(r.l), uintptr(r.t), uintptr(r.w()), uintptr(r.h()), 0x4|0x10)
 		u.makeFonts()
-		u.loadBrandIcon()
 		u.layout()
-		u.invalidate(winRect{0, 0, u.width, u.height})
+		u.invalidateAll()
 		return 0
 	case wmSysColorChange:
 		u.refreshTheme()
@@ -3138,8 +1620,8 @@ func windowProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmAnimFrame:
 		u.framePending.Store(false)
 		if u.view == viewLive && u.WindowVisible() {
-			u.invalidate(u.rcPath)
-			u.invalidate(u.rcHeader)
+			u.invalidateBox(u.beadBox())
+			u.invalidateBox(u.pulseBox())
 			_, _, _ = procUpdateWindow.Call(hwnd)
 			u.countFrame()
 		}
@@ -3171,10 +1653,6 @@ func windowProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		u.notifyIcon(nimDelete, 0, nil)
-		if u.brandIcon != 0 {
-			_, _, _ = procDestroyIcon.Call(u.brandIcon)
-			u.brandIcon = 0
-		}
 		_, _, _ = procPostQuitMessage.Call(0)
 		return 0
 	}
@@ -3230,8 +1708,7 @@ func (u *winUI) sendFeedback() {
 		u.openLink(FeedbackURL)
 	case feedbackCopyEmail:
 		if copyText(u.hwnd, SupportEmail) {
-			u.showSettingsMsg("Copied " + SupportEmail + ". Paste it into your email.")
-			u.setInfo = true
+			u.showSettingsInfo("Copied " + SupportEmail + ". Paste it into your email.")
 		} else {
 			u.showSettingsMsg("Couldn't copy " + SupportEmail + ". Another app may be using the clipboard.")
 		}
