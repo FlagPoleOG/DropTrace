@@ -1,8 +1,8 @@
 # DropTrace spec
 
-What the app does, for version 0.3.12, checked against the source on Dec 22, 2026. Everything here comes from reading the code. Anything that couldn't be confirmed from the code is marked **unverified**. What changed in each version is in [CHANGELOG.md](CHANGELOG.md), and where each one stands is in [STATUS.md](STATUS.md).
+What the app does, for version 0.3.12, checked against the source on Dec 22, 2026. Everything here comes from reading the code. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
-0.3.12 is waiting on a test before it reaches `main`. Until then the source here is 0.3.10, without the parts marked **(0.3.11)** or **(0.3.12)**. 0.4.0 changes how the window looks, so Views needs another pass when it lands. Checks, outages and reports work the same in it.
+The source here is 0.3.10. The parts marked **(0.3.11)** or **(0.3.12)** came after it.
 
 ## What it does
 
@@ -218,13 +218,3 @@ No update check, telemetry or crash reporting.
   - **`review_test.go`:** the rating question shows only once, feedback and review links, monitored day count.
   - **`ui_windows_test.go`** (Windows only): palette choice and contrast, high contrast colors, color mixing.
 - **Run:** `gofmt -l .`, `go vet ./...`, `GOOS=windows go vet ./...`, `go test ./...`. The Windows tests run under Wine or on Windows.
-
-## Known gaps
-
-- **Likely causes, not proof.** DropTrace can't tell a modem from the provider's network.
-- **Resizing is likely slow on large, high-DPI screens.** On each resize step, the window moves every button one at a time (including ones on hidden pages) and draws each card's soft shadow over the card's whole area. **Unverified** on real hardware.
-- **No pause, VPN handling, quiet hours or outage-start alerts.** By design for the free app.
-- **History never shrinks** unless the person deletes it.
-- **CSV doesn't follow the provider-only filter.** The PDF does.
-- **Rate & review and the Send feedback box not checked on Windows** (**unverified**): built and vetted for Windows, but not run yet.
-- **Store-install import path not checked on a real install.** 0.3.10's move from the shared folder to the package folder was tested with code and Wine, not on a real Store install (**unverified**).

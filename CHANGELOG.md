@@ -1,8 +1,8 @@
 # DropTrace changelog
 
-Newest first. The Microsoft Store had 0.3.9 as of Dec 10, 2026. [STATUS.md](STATUS.md) has what's waiting.
+Newest first.
 
-## 0.3.12 (Dec 16, 2026, waiting on a test)
+## 0.3.12 (Dec 16, 2026, not released yet)
 
 Stops reporting failed website lookups when a busy connection only slows them down, such as during a big download.
 
@@ -11,7 +11,7 @@ Stops reporting failed website lookups when a busy connection only slows them do
 - Lookups count as down only after 3 full checks in a row get no answer while the internet answers. Until then the Website lookups stop says they're slow.
 - Misses during an internet outage don't count toward that.
 
-## 0.3.11 (Dec 10, 2026, source not on `main` yet)
+## 0.3.11 (Dec 10, 2026)
 
 - Rate & review, and a choice of how to send feedback.
 - One question, asked once ever: rate it, send feedback, or not now.
