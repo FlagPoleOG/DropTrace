@@ -1,8 +1,8 @@
 # DropTrace spec
 
-What the app does, for version 0.3.12, checked against the source on Dec 22, 2026. Everything here comes from reading the code. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+What the app does, for version 0.4.2, checked against the source on Dec 22, 2026. Everything here comes from reading the code. What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
-The source here is 0.3.10. The parts marked **(0.3.11)** or **(0.3.12)** came after it.
+The parts marked **(0.3.11)** or **(0.3.12)** say which version they came with.
 
 ## What it does
 
@@ -19,14 +19,18 @@ It runs in the tray, keeps history only on the PC, and makes a PDF or CSV report
 
 The window has four tabs: **Live, History, Report, Settings**. Closing the window hides it to the tray. The first time, a notice says "DropTrace is still logging". The tray menu has **Open DropTrace** and **Exit**.
 
+The top of every page is a field of color: mint when the connection works, yellow while a failed check is repeated, red in an outage. The headline always says the same thing, so nothing rests on color alone. **(0.4.0)**
+
+Opening a second, different copy says that another one is already running and how to close it. **(0.4.2)**
+
 ### Live
-- **Status card:** a headline and detail line for the current state. The states are:
+- **Status:** a headline and detail line for the current state. The states are:
   - starting
   - online: "Your internet is working."
   - checking: a failed check, waiting to reconnect, or coming back
   - outage: the headline for the likely cause
-- **Response figure:** the latest response time, in the card's top-right corner.
-- **Path:** This PC → Router → Internet → Website lookups. Each stop is up, down or unknown, with a short detail such as "Answering in 2 ms", "Slow to answer, likely a busy connection" **(0.3.12)**, "Ignores these checks, which is normal for some routers", or "None of 3 public servers answered".
+- **Response figure:** the latest response time, at the top right.
+- **Path:** a line that runs through This PC → Router → Internet → Website lookups. In an outage it breaks where the problem most likely is. Each stop is up, down or unknown, with a short detail such as "Answering in 2 ms", "Slow to answer, likely a busy connection" **(0.3.12)**, "Ignores these checks, which is normal for some routers", or "None of 3 public servers answered".
 - **Graph:** internet response time over the last 2 minutes (up to 240 points). The scale is picked from the 95th-percentile reading, so one slow reading doesn't flatten the graph. Steps are 20/50/100/200/500/1000/2000/5000 ms.
 - **Footer:** checks run every second while the window is open and every 3 seconds in the tray.
 
@@ -39,7 +43,7 @@ The window has four tabs: **Live, History, Report, Settings**. Closing the windo
   - "available while monitored" (uptime %)
   - time monitored
 - **Day strips:** one row per day, with outages marked by time of day. Days with no monitoring are shown as such.
-- **Outage list:** Started, Length, Likely cause. No column headers.
+- **Outage list:** Started, Length (with a bar), Likely cause.
 
 ### Report
 - **Fields:** name, internet provider, account (all optional). Period: 7, 30, 90 days or 1 year; the default is 30.
@@ -60,7 +64,7 @@ Two cards.
 **Left card:**
 - **Startup.** When packaged: a "Manage startup in Windows Settings" button that opens `ms-settings:startupapps`. When unpackaged: a "Start DropTrace with Windows" checkbox.
 - **"Notify me when an outage ends"**, on by default. It shows how long the outage lasted and its likely cause.
-- **Appearance:** Match Windows, Light or Dark. It follows Windows high contrast mode.
+- **Appearance:** Match Windows, Light, Dark or Dim. It follows Windows high contrast mode.
 - **A plain-words privacy note:** what's checked, and that no data is sent.
 
 **One-time rating question (0.3.11):** a box with Rate it / Send feedback / Not now. It shows once ever, whatever the person picks. It appears when a PDF report is saved (before the PDF opens), or when the window is opened after 7 days with logging and no outage open. `review-prompt.txt` is written in the data folder before the box opens, and if it can't be written the box isn't shown. Uses a TaskDialog, or a Yes/No/Cancel message box if TaskDialog isn't available. Not shown on a CSV save.
