@@ -1,6 +1,6 @@
 # DropTrace Pro privacy policy
 
-Last updated: December 5, 2026
+Last updated: December 22, 2026
 
 DropTrace Pro has no account, ads, analytics, or telemetry. Second Shift Software doesn't receive anything from the app, and the app never sends your history anywhere on its own.
 
@@ -60,7 +60,11 @@ Windows treats Wi-Fi details as location information because they can reveal whe
 
 **Support on Ko-fi** opens Ko-fi in your browser, and the **Read M-Lab's privacy policy** button opens M-Lab's site. Those sites' privacy policies apply. Tips are optional and don't unlock anything.
 
-**Send feedback** opens a form on the Second Shift Software website in your browser. The form is a Google Form, so Google's privacy policy applies to what you type there. DropTrace Pro doesn't send anything with it. **More from Second Shift** opens the same website.
+**Rate & review** (Microsoft Store version) opens the Microsoft Store's review box. Microsoft's privacy policy applies there.
+
+**Send feedback** lets you pick how to reach us. The feedback page on the Second Shift Software website is a Google Form, so Google's privacy policy applies to what you type there. You can also copy our email address, or open your email app with a new message whose subject is the app name and version. DropTrace Pro doesn't add anything else to it and doesn't send it for you. **More from Second Shift** opens the website.
+
+The Microsoft Store version asks once, after you first copy or save a Claim Kit letter, if you'd like to rate it or send feedback. It saves the date it asked on your PC so it never asks again. Nothing is sent unless you choose one of the links above.
 
 ## Contact
 

@@ -1,6 +1,6 @@
 # DropTrace privacy policy
 
-Last updated: December 10, 2026
+Last updated: December 22, 2026
 
 DropTrace is built to work without collecting your data. It has no account, ads, analytics,
 or telemetry, and Second Shift Software doesn't receive anything from the app.
