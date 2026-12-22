@@ -2,6 +2,20 @@
 
 Newest first.
 
+## 0.4.2 (Dec 22, 2026, not released yet)
+
+- **Pages draw all the way after a small repaint.** The dot beside "Checking every second" repaints a small corner every second. On a real PC, GDI+ could keep that corner's limits, so the next page only drew part of itself and the old page showed through, such as Settings' words on the Live page. Every drawing now starts from a clean state. New tests copy how GDI+ behaves on a real PC.
+- Opening a second, different copy says that another one is already running and how to close it. Before, the older copy just came to the front.
+
+## 0.4.1 (Dec 22, 2026, not released)
+
+- Words in the outage list are drawn where they belong on every PC. Each row is drawn on its own and copied into the list.
+
+## 0.4.0 (Dec 22, 2026, not released)
+
+- **A new look.** The connection's path runs across a field of color: mint when it works, yellow while a failed check is repeated, red in an outage. The headline always says the same thing.
+- Dim the color is a theme in Settings.
+
 ## 0.3.12 (Dec 16, 2026, not released yet)
 
 Stops reporting failed website lookups when a busy connection only slows them down, such as during a big download.

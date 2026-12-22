@@ -478,22 +478,21 @@ type winUI struct {
 	tick           int
 	closeTipShown  bool
 
-	memDC, memBmp, memOld uintptr
-	memW, memH            int32
-	fieldDC, fieldBmp     uintptr // a kept picture of the color field
-	fieldOld              uintptr
-	fieldBmpW, fieldBmpH  int32
-	fieldStale            bool
-	dryPlace              bool // work out places without moving anything
-	c                     canvas
-	animUntil             atomic.Int64
-	animRunning           atomic.Bool
-	framePending          atomic.Bool
-	frameCount            int
-	frameWindow           time.Time
-	fps                   int
-	inputBrush            uintptr
-	fBody                 uintptr // for the edit boxes and what screen readers see
+	memBmp, measureDC    uintptr // the picture of the window, and a context only for measuring
+	memW, memH           int32
+	fieldBmp             uintptr // a kept picture of the color field
+	fieldBmpW, fieldBmpH int32
+	fieldStale           bool
+	dryPlace             bool // work out places without moving anything
+	c                    canvas
+	animUntil            atomic.Int64
+	animRunning          atomic.Bool
+	framePending         atomic.Bool
+	frameCount           int
+	frameWindow          time.Time
+	fps                  int
+	inputBrush           uintptr
+	fBody                uintptr // for the edit boxes and what screen readers see
 
 	controls map[int]*control
 	byHwnd   map[uintptr]*control
@@ -1161,20 +1160,14 @@ func (u *winUI) ensureBuffer() {
 	if c.b < 1 {
 		c.b = 1
 	}
-	if u.memDC != 0 && u.memW == c.r && u.memH == c.b {
+	if u.memBmp != 0 && u.memW == c.r && u.memH == c.b {
 		return
 	}
-	if u.memDC != 0 {
-		_, _, _ = procSelectObject.Call(u.memDC, u.memOld)
+	if u.memBmp != 0 {
 		_, _, _ = procDeleteObject.Call(u.memBmp)
-		_, _, _ = procDeleteDC.Call(u.memDC)
 	}
-	var ps paintStruct
-	_ = ps
 	screen, _, _ := procGetDC.Call(u.hwnd)
-	u.memDC, _, _ = procCreateCompatibleDC.Call(screen)
 	u.memBmp, _, _ = procCreateCompatibleBitmap.Call(screen, uintptr(c.r), uintptr(c.b))
-	u.memOld, _, _ = procSelectObject.Call(u.memDC, u.memBmp)
 	_, _, _ = procReleaseDC.Call(u.hwnd, screen)
 	u.memW, u.memH = c.r, c.b
 }

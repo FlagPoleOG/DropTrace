@@ -20,7 +20,7 @@ func dataDir() string {
 }
 
 func acquireSingleInstance() bool       { return true }
-func showExistingInstance()             {}
+func showExistingInstance(bool)         {}
 func fatal(msg string)                  { log.Fatal(msg) }
 func refreshAutostartPath()             {}
 func startedBySignIn() bool             { return false }

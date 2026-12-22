@@ -229,12 +229,20 @@ func fatal(msg string) {
 	os.Exit(1)
 }
 
-// showExistingInstance brings up the window of the copy that's already running.
-func showExistingInstance() {
+// showExistingInstance brings up the window of the copy that's already running. If that's
+// another copy, such as an older version, it says so instead. quiet is for a start at
+// sign-in, when nobody asked for a window.
+func showExistingInstance(quiet bool) {
 	class, _ := syscall.UTF16PtrFromString(windowClassName)
 	hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(class)), 0)
 	if hwnd == 0 {
 		fatal("An older version of DropTrace is still running. Right-click its tray icon, choose Exit, and then open this version again.")
+	}
+	if otherCopyRunning(hwnd) {
+		if !quiet {
+			sayOtherCopy()
+		}
+		return
 	}
 	_, _, _ = procPostMessageW.Call(hwnd, wmShowApp, 0, 0)
 }

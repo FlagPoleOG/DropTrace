@@ -37,12 +37,14 @@ func (u *winUI) scale() float64 { return float64(u.dpi) / 96 }
 
 // measuring gets the canvas ready to measure text outside a repaint.
 func (u *winUI) measuring() *canvas {
-	u.ensureBuffer()
+	if u.measureDC == 0 {
+		u.measureDC, _, _ = procCreateCompatibleDC.Call(0)
+	}
 	if s := u.scale(); s != u.c.s {
 		u.c.dropFonts()
 		u.c.s = s
 	}
-	u.c.dc = u.memDC
+	u.c.dc = u.measureDC
 	return &u.c
 }
 
@@ -80,41 +82,38 @@ func (u *winUI) paint() {
 	x, y, w, h := float64(d.l)/s, float64(d.t)/s, float64(d.w())/s, float64(d.h())/s
 	if y < u.fieldH {
 		u.refreshField()
-		_, _, _ = procBitBlt.Call(u.memDC, uintptr(d.l), uintptr(d.t), uintptr(d.w()), uintptr(min(d.b, c.px(u.fieldH))-d.t),
-			u.fieldDC, uintptr(d.l), uintptr(d.t), 0x00CC0020)
 	}
-	c.begin(u.memDC, s, float64(u.height))
-	c.clip(x, y, w, h, func() {
+	c.on(u.memBmp, s, float64(u.height)/s, func() {
 		if y < u.fieldH {
-			u.drawMoving(c)
+			copyFrom(u.fieldBmp, c.dc, d.l, d.t, d.w(), min(d.b, c.px(u.fieldH))-d.t, 0, 0)
 		}
-		if y+h > u.fieldH {
-			c.rect(0, u.fieldH, u.w, u.h-u.fieldH, u.theme.bg)
-			if u.theme.hc {
-				c.rect(0, u.fieldH, u.w, 1, u.theme.line)
+		c.clip(x, y, w, h, func() {
+			if y < u.fieldH {
+				u.drawMoving(c)
 			}
-			u.drawBelow(c)
-		}
+			if y+h > u.fieldH {
+				c.rect(0, u.fieldH, u.w, u.h-u.fieldH, u.theme.bg)
+				if u.theme.hc {
+					c.rect(0, u.fieldH, u.w, 1, u.theme.line)
+				}
+				u.drawBelow(c)
+			}
+		})
 	})
-	c.end()
-	_, _, _ = procBitBlt.Call(hdc, uintptr(d.l), uintptr(d.t), uintptr(d.w()), uintptr(d.h()), u.memDC, uintptr(d.l), uintptr(d.t), 0x00CC0020)
+	copyFrom(u.memBmp, hdc, d.l, d.t, d.w(), d.h(), 0, 0)
 }
 
 // refreshField redraws the kept picture of the color field, if anything on it changed.
 // The bead and the pulse are drawn over a copy of it, so a moving frame costs little.
 func (u *winUI) refreshField() {
 	w, h := u.width, int32(math.Ceil(u.fieldH*u.scale()))
-	if u.fieldDC == 0 || u.fieldBmpW != w || u.fieldBmpH < h {
-		if u.fieldDC != 0 {
-			_, _, _ = procSelectObject.Call(u.fieldDC, u.fieldOld)
+	if u.fieldBmp == 0 || u.fieldBmpW != w || u.fieldBmpH < h {
+		if u.fieldBmp != 0 {
 			_, _, _ = procDeleteObject.Call(u.fieldBmp)
-		} else {
-			u.fieldDC, _, _ = procCreateCompatibleDC.Call(u.memDC)
 		}
 		screen, _, _ := procGetDC.Call(u.hwnd)
 		u.fieldBmp, _, _ = procCreateCompatibleBitmap.Call(screen, uintptr(w), uintptr(h))
 		_, _, _ = procReleaseDC.Call(u.hwnd, screen)
-		u.fieldOld, _, _ = procSelectObject.Call(u.fieldDC, u.fieldBmp)
 		u.fieldBmpW, u.fieldBmpH, u.fieldStale = w, h, true
 	}
 	if !u.fieldStale {
@@ -122,10 +121,10 @@ func (u *winUI) refreshField() {
 	}
 	u.fieldStale = false
 	c := &u.c
-	c.begin(u.fieldDC, u.scale(), float64(h))
-	c.rect(0, 0, u.w, u.fieldH+1, u.theme.field)
-	u.drawField(c)
-	c.end()
+	c.on(u.fieldBmp, u.scale(), float64(h), func() {
+		c.rect(0, 0, u.w, u.fieldH+1, u.theme.field)
+		u.drawField(c)
+	})
 }
 
 // pulseText is what the top right corner says about the checks.
@@ -526,20 +525,9 @@ func (u *winUI) drawButton(di *drawItemStruct) {
 	if b == nil {
 		return
 	}
-	w, h := di.rc.w(), di.rc.h()
-	mem, _, _ := procCreateCompatibleDC.Call(di.hDC)
-	bmp, _, _ := procCreateCompatibleBitmap.Call(di.hDC, uintptr(w), uintptr(h))
-	old, _, _ := procSelectObject.Call(mem, bmp)
-	c := &u.c
-	c.begin(mem, u.scale(), float64(h))
-	u.drawFace(c, b, float64(w)/c.s, float64(h)/c.s, di.itemState&odsSelected != 0,
-		di.itemState&odsFocus != 0 && di.itemState&odsNoFocusRect == 0)
-	c.end()
-	_, _, _ = procBitBlt.Call(di.hDC, 0, 0, uintptr(w), uintptr(h), mem, 0, 0, 0x00CC0020)
-	_, _, _ = procSelectObject.Call(mem, old)
-	_, _, _ = procDeleteObject.Call(bmp)
-	gd("SelectObject", mem, gd("GetStockObject", 13)) // let go of our font
-	_, _, _ = procDeleteDC.Call(mem)
+	u.c.onto(di.hDC, winRect{0, 0, di.rc.w(), di.rc.h()}, u.scale(), func(w, h float64) {
+		u.drawFace(&u.c, b, w, h, di.itemState&odsSelected != 0, di.itemState&odsFocus != 0 && di.itemState&odsNoFocusRect == 0)
+	})
 }
 
 func (u *winUI) drawFace(c *canvas, b *control, w, h float64, pressed, focus bool) {
@@ -676,7 +664,11 @@ func (u *winUI) drawThemeCard(c *canvas, b *control, w, h, step float64, focus b
 	}
 	c.box(0, 0, w, ph+6, 10, 0, argb(k, 1), ew)
 	name := b.text
-	if c.width(name, font, 13) > w {
+	room := w
+	if b.on { // the tick needs some of it
+		room -= 24
+	}
+	if c.width(name, font, 13) > room {
 		name = strings.TrimPrefix(name, "Match ")
 	}
 	if b.on {
