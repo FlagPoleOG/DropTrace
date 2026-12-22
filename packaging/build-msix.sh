@@ -22,6 +22,8 @@ GOOS=windows GOARCH=amd64 go build -trimpath \
   -ldflags "-s -w -H=windowsgui -X main.Version=${VERSION%.0} -X main.DonateURL=$DONATE_URL" -o "$stage/DropTrace.exe" .
 cp "$stage/DropTrace.exe" "$stage/DropTraceStartup.exe"
 cp packaging/assets/*.png "$stage/assets/"
+mkdir -p "$stage/licenses"
+cp fonts/OFL.txt "$stage/licenses/"
 sed -e "s|__IDENTITY_NAME__|$IDENTITY_NAME|" -e "s|__PUBLISHER__|$PUBLISHER|" \
     -e "s|__PUBLISHER_DISPLAY__|$PUBLISHER_DISPLAY|" -e "s|__VERSION__|$VERSION|" \
     packaging/AppxManifest.template.xml > "$stage/AppxManifest.xml"
