@@ -2,6 +2,10 @@ package main
 
 import (
 	"math"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -155,5 +159,32 @@ func TestBreakAt(t *testing.T) {
 func TestDimThemeIsSaved(t *testing.T) {
 	if normalizeTheme(ThemeDim) != ThemeDim {
 		t.Fatal("dim isn't kept")
+	}
+}
+
+// Words land in the wrong place if GDI+ draws straight onto a context Windows hands us,
+// such as a list row's, since that one's origin can be anywhere. So the canvas only ever
+// draws on our own contexts in memory, and the picture is copied over.
+func TestCanvasDrawsOnlyInMemory(t *testing.T) {
+	files, _ := filepath.Glob("*_windows.go")
+	begin := regexp.MustCompile(`\.begin\(([\w.]+), `)
+	seen := 0
+	for _, name := range files {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(data), `"CreateFromHDC"`); n > 0 && name != "canvas_windows.go" || n > 1 {
+			t.Errorf("%s makes its own GDI+ context", name)
+		}
+		for _, m := range begin.FindAllStringSubmatch(string(data), -1) {
+			seen++
+			if dc := m[1]; dc != "mem" && dc != "u.memDC" && dc != "u.fieldDC" {
+				t.Errorf("%s draws straight onto %s; use onto", name, dc)
+			}
+		}
+	}
+	if seen == 0 {
+		t.Error("found no drawing to check")
 	}
 }

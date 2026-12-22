@@ -15,7 +15,7 @@ import (
 // Version and DonateURL can be set when building, for example:
 // go build -ldflags "-X main.DonateURL=https://ko-fi.com/yourname"
 var (
-	Version   = "0.4.0"
+	Version   = "0.4.1"
 	DonateURL = ""
 	// ProStoreURL opens DropTrace Pro's Microsoft Store page.
 	ProStoreURL = "ms-windows-store://pdp/?ProductId=9PDG877VL6GP"

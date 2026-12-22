@@ -4,13 +4,13 @@ One short page on where the app stands. Read it first; update it at the end of e
 
 ## Current version and state
 - Source on `main`: 0.3.10 (Dec 5, 2026). The 0.3.11 source and the 0.3.12 fix are in the open PR from `claude/project-thread-gw8m66`.
-- 0.4.0 (Dec 21) is the new look, on the branch `claude/project-thread-vwezhn`. It's built on top of 0.3.12 and changes nothing about how checks, outages or reports work. It stays off `main` until 0.3.12 is tested, so 0.3.12 can still ship on its own from commit `77574f7`.
+- 0.4.1 (Dec 22) is the new look, on the branch `claude/project-thread-vwezhn`. It's built on top of 0.3.12 and changes nothing about how checks, outages or reports work. It stays off `main` until 0.3.12 is tested, so 0.3.12 can still ship on its own from commit `77574f7`.
 - 0.3.11 (feedback buttons, router state fix in light checks, Live pill fix) was approved for the Microsoft Store on Dec 10.
 - 0.3.12 (Dec 16): fixes false "website lookups failing" during heavy downloads. Test exe built; waiting on Chandler's test before a Store package.
 - Which version is live on the Store right now: not confirmed here.
 
 ## In progress
-- 0.4.0 was checked with simulated outages under Wine at 100% and 200%, in every theme. Still to check on a real PC: the title bar color and window buttons, how Segoe UI fits, and CPU and memory use. In the simulated runs it used less of both than 0.3.12.
+- 0.4.1 was checked with simulated outages under Wine at 100% and 200%, in every theme. 0.4.1 draws each row of the outage list on its own and copies it over, because on a real PC words in 0.4.0's list could land too low or go missing (seen in FolderTrace, which shares the drawing code). Still to check on a real PC: the title bar color and window buttons, how Segoe UI fits, and CPU and memory use. In the simulated runs it used less of both than 0.3.12.
 - Testing 0.3.12, then packaging it for the Store.
 
 ## Next up

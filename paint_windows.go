@@ -382,14 +382,13 @@ func (u *winUI) drawListRow(dc uintptr, i int, r winRect, selected, focus bool) 
 	if i < 0 || i >= len(u.outages) {
 		return
 	}
-	t, c, o, now := &u.theme, &u.c, u.outages[i], time.Now()
-	gd("SaveDC", dc)
-	c.begin(dc, u.scale(), 1e6)
-	defer func() {
-		c.end()
-		gd("RestoreDC", dc, ^uintptr(0))
-	}()
-	x, y, w, h := float64(r.l)/c.s, float64(r.t)/c.s, float64(r.w())/c.s, float64(r.h())/c.s
+	u.c.onto(dc, r, u.scale(), func(w, h float64) { u.paintListRow(&u.c, i, w, h, selected, focus) })
+}
+
+// paintListRow draws an outage's row w wide and h tall, from the top left corner.
+func (u *winUI) paintListRow(c *canvas, i int, w, h float64, selected, focus bool) {
+	t, o, now := &u.theme, u.outages[i], time.Now()
+	x, y := 0.0, 0.0
 	c.rect(x, y, w, h, t.bg)
 	if i > 0 {
 		c.rect(x, y, w, 1, t.line)
